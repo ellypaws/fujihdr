@@ -1,0 +1,290 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import { ArrowLeft, Download, Focus, LoaderCircle, TriangleAlert } from "lucide-preact";
+import { ShotBadges } from "./Badges.tsx";
+import { LinkButton } from "./Controls.tsx";
+import { PhoneButton } from "./PhoneDialog.tsx";
+import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
+import { usePanZoom } from "./panzoom.ts";
+import { ApiError, desktop, hdrScreen, mode, open, pinched, renderAsset, settings } from "./state.ts";
+import { hdrUrl, originalUrl, thumbUrl, type Asset, type Recipe } from "./types.ts";
+import { morph, tile } from "./transition.ts";
+import { imageRect, type Zoom } from "./zoom.ts";
+
+/** How long a slider rests before its value is rendered. */
+const SETTLE_MS = 150;
+const MAX_SCALE = 6;
+
+/** With this the browser shows a gain-map image's SDR rendition without loading another file. */
+const CAN_LIMIT_RANGE = CSS.supports("dynamic-range-limit", "standard");
+
+const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 0 });
+
+type Props = { asset: Asset; list: Asset[] };
+
+export function Viewer({ asset, list }: Props) {
+  const stageRef = useRef<HTMLElement>(null);
+  const [controls, setControls] = useState(true);
+  /** The recipe under the user's hand, until the server has rendered it. */
+  const [draft, setDraft] = useState<Recipe | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  /** The HDR file on screen. A new one replaces it only once it has loaded. */
+  const [front, setFront] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const pending = useRef<AbortController>(undefined);
+  const originalWanted = useRef(false);
+
+  const at = list.indexOf(asset);
+  const turn = (direction: 1 | -1): void => {
+    const to = list[at + direction];
+    if (to) open(to.id, true);
+  };
+
+  /** Returns to the day, with the photograph settling onto its tile. */
+  const close = (): void =>
+    morph(stageRef.current?.querySelector(".frame") ?? null, "shrink", () => open(""), () => tile(asset.id));
+
+  const frame = (): Zoom | null => {
+    const stage = stageRef.current;
+    const img = [...(stage?.querySelectorAll<HTMLImageElement>("img.photo") ?? [])].find((i) => i.naturalWidth > 0);
+    if (!stage || !img) return null;
+    const bounds = imageRect(img);
+    const full = Math.max(img.naturalWidth / ((bounds.r - bounds.l) * devicePixelRatio), 2);
+    return {
+      s: 1,
+      x: 0,
+      y: 0,
+      bounds,
+      vw: stage.clientWidth,
+      vh: stage.clientHeight,
+      full,
+      max: Math.max(full * 2, MAX_SCALE),
+    };
+  };
+
+  const { zoom, moving, reset, zoomIn, zoomOut } = usePanZoom({
+    stage: stageRef,
+    frame,
+    onTurn: turn,
+    onTap: () => setControls((shown) => !shown),
+  });
+
+  const render = (recipe: Recipe, delay: number): void => {
+    clearTimeout(timer.current);
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    setFailure(null);
+    timer.current = setTimeout(async () => {
+      try {
+        await renderAsset(asset.id, recipe, controller.signal);
+        if (controller.signal.aborted) return;
+        setDraft(null);
+        setBusy(false);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setBusy(false);
+        setFailure(err instanceof ApiError ? err.message : "The server did not answer.");
+      }
+    }, delay);
+  };
+
+  // A photograph opened for the first time is rendered with its recipe.
+  useEffect(() => {
+    if (asset.hasRaw && !asset.hdr && !asset.problem) render(asset.recipe, 0);
+    return () => {
+      clearTimeout(timer.current);
+      pending.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    document.title = asset.name;
+    return () => {
+      document.title = "FujiHDR";
+    };
+  }, [asset.name]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target instanceof HTMLInputElement) return;
+      const actions: Record<string, () => void> = {
+        ArrowRight: () => turn(1),
+        ArrowLeft: () => turn(-1),
+        Escape: close,
+        " ": () => (mode.value = mode.value === "hdr" ? "sdr" : "hdr"),
+        "+": zoomIn,
+        "=": zoomIn,
+        "-": zoomOut,
+        "0": reset,
+      };
+      const action = actions[e.key];
+      if (!action) return;
+      e.preventDefault();
+      action();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  });
+
+  const hdr = asset.hdr;
+  const recipe = draft ?? asset.recipe;
+  const latest = hdr ? hdrUrl(asset, hdr) : null;
+  const shownHdr = latest && (front ?? null);
+  const sdr = mode.value === "sdr";
+  // Kept once loaded, so switching back and forth does not decode it again.
+  if (!latest || (sdr && !CAN_LIMIT_RANGE)) originalWanted.current = true;
+  const hdrFiles = [...new Set([shownHdr, latest])].filter((url) => url !== null);
+
+  const change = (next: Recipe): void => {
+    setDraft(next);
+    render(next, SETTLE_MS);
+  };
+
+  const tags = [
+    !asset.hasRaw && "No RAW",
+    hdr && !hdrScreen.value && "SDR screen",
+  ].filter((t): t is string => typeof t === "string" && t !== "");
+  const trouble = failure ?? (asset.problem ? `Not rendered: ${asset.problem}.` : null);
+
+  return (
+    <div class="viewer" data-controls={controls}>
+      <main
+        class="stage"
+        ref={stageRef}
+        data-zoomed={zoom !== null || undefined}
+        data-moving={moving || undefined}
+      >
+        <div
+          class="frame"
+          style={{
+            "--thumb": `url("${thumbUrl(asset)}")`,
+            transform: zoom ? `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})` : undefined,
+          }}
+        >
+          {originalWanted.current && (
+            <img class="photo" src={originalUrl(asset)} decoding="async" alt="" draggable={false} />
+          )}
+          {hdrFiles.map((url) => (
+            <img
+              key={url}
+              class="photo"
+              src={url}
+              decoding="async"
+              alt=""
+              draggable={false}
+              data-hidden={url !== shownHdr || (sdr && !CAN_LIMIT_RANGE) || undefined}
+              data-limit={sdr || undefined}
+              onLoad={() => url === latest && setFront(url)}
+            />
+          ))}
+        </div>
+      </main>
+      <div class="tags">
+        <ShotBadges shot={asset.shot} />
+        {tags.map((tag) => (
+          <span key={tag} class="tag">
+            {tag}
+          </span>
+        ))}
+      </div>
+      <footer class="bar">
+        <div class="bar-blur" data-flat={zoom !== null || pinched.value || undefined}>
+          <GradualBlur position="bottom" height="100%" strength={1.2} layers={6} tint="var(--tint)" zIndex={0} />
+        </div>
+        <div class="bar-main">
+          <div class="bar-group">
+            <button type="button" class="icon" aria-label="Back to the day" onClick={close}>
+              <ArrowLeft />
+            </button>
+            <span class="name">{asset.name}</span>
+            {trouble && (
+              <span class="trouble" role="img" aria-label={trouble} title={trouble}>
+                <TriangleAlert />
+              </span>
+            )}
+            {(busy || asset.refining) && <LoaderCircle class="spin" role="status" aria-label="Rendering" />}
+          </div>
+          {asset.hasRaw && (
+            <div class="sliders">
+              <label class="slide">
+                <span>Strength</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={recipe.strength}
+                  onInput={(e) => change({ ...recipe, strength: Number(e.currentTarget.value) })}
+                />
+                <output>{percent.format(recipe.strength)}</output>
+              </label>
+              <label class="slide">
+                <span>Headroom</span>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={4}
+                  step={0.25}
+                  value={recipe.headroomStops}
+                  onInput={(e) => change({ ...recipe, headroomStops: Number(e.currentTarget.value) })}
+                />
+                <output>{recipe.headroomStops.toFixed(2)} stops</output>
+              </label>
+              <label class="slide">
+                <span>Recover</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={recipe.recover}
+                  onInput={(e) => change({ ...recipe, recover: Number(e.currentTarget.value) })}
+                />
+                <output>{percent.format(recipe.recover)}</output>
+              </label>
+            </div>
+          )}
+          <div class="bar-group end">
+            {asset.hasRaw && (
+              <button
+                type="button"
+                class="icon latch"
+                aria-label="Recover at full resolution"
+                aria-pressed={recipe.detail}
+                disabled={recipe.recover === 0}
+                onClick={() => change({ ...recipe, detail: !recipe.detail })}
+              >
+                <Focus />
+              </button>
+            )}
+            {hdr && (
+              <div class="seg" role="group" aria-label="Rendition">
+                <button type="button" aria-pressed={!sdr} onClick={() => (mode.value = "hdr")}>
+                  HDR
+                </button>
+                <button type="button" aria-pressed={sdr} onClick={() => (mode.value = "sdr")}>
+                  SDR
+                </button>
+              </div>
+            )}
+            {latest && (
+              <a
+                class="icon"
+                href={`${latest}?download`}
+                download
+                aria-label={settings.value?.format === "jpeg" ? "Download as JPEG" : "Download as HEIF"}
+              >
+                <Download />
+              </a>
+            )}
+            {desktop.value && <PhoneButton />}
+            <LinkButton />
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

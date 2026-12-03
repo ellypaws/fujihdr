@@ -1,0 +1,322 @@
+import { batch, computed, effect, signal } from "@preact/signals";
+import type {
+  Asset,
+  Device,
+  Mode,
+  Pairing,
+  Queue,
+  Recipe,
+  ServerMessage,
+  Settings,
+  Snapshot,
+  View,
+} from "./types.ts";
+
+const read = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+const write = (key: string, value: string): void => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {}
+};
+
+const media = (query: string) => {
+  const list = matchMedia(query);
+  const s = signal(list.matches);
+  list.addEventListener("change", (e) => (s.value = e.matches));
+  return s;
+};
+
+export const landscape = media("(orientation: landscape)");
+export const canHover = media("(hover: hover) and (pointer: fine)");
+/** True when this screen can show brightness above SDR white. */
+export const hdrScreen = media("(dynamic-range: high)");
+
+/** True while the browser's own pinch zoom has the page scaled. */
+export const pinched = signal(false);
+visualViewport?.addEventListener("resize", () => (pinched.value = visualViewport!.scale > 1.01));
+
+const THEMES = ["light", "dark"] as const;
+export type Theme = (typeof THEMES)[number];
+const isTheme = (v: string | null): v is Theme => THEMES.some((t) => t === v);
+
+const systemDark = media("(prefers-color-scheme: dark)");
+const storedTheme = read("theme");
+const themePref = signal<Theme | null>(isTheme(storedTheme) ? storedTheme : null);
+export const theme = computed<Theme>(() => themePref.value ?? (systemDark.value ? "dark" : "light"));
+
+export const cycleTheme = (): void => {
+  const next = theme.value === "dark" ? "light" : "dark";
+  themePref.value = next;
+  write("theme", next);
+};
+
+effect(() => {
+  document.documentElement.dataset.theme = theme.value;
+});
+
+export const path = signal(location.pathname);
+
+export const navigate = (to: string, replace = false): void => {
+  if (to === path.value) return;
+  try {
+    if (replace) history.replaceState(null, "", to);
+    else history.pushState(null, "", to);
+  } catch {}
+  path.value = to;
+};
+
+addEventListener("popstate", () => (path.value = location.pathname));
+
+export const photoPath = (id: string): string => `/p/${id}`;
+export const dayPath = (day: string): string => `/d/${day}`;
+
+/** The photograph open in the viewer, or "" when none is. */
+export const openId = computed(() => /^\/p\/([0-9a-f]+)$/.exec(path.value)?.[1] ?? "");
+
+/** Every photograph in the library in the order they were taken, null until the server has sent them. */
+export const assets = signal<Asset[] | null>(null);
+/** Why the server could not read the library folder, or "". */
+export const libraryError = signal("");
+
+/** The day whose photographs are on screen: the open photograph's, or the one in the address. "" on the shelf. */
+export const openDay = computed(() => {
+  const id = openId.value;
+  if (id) return assets.value?.find((a) => a.id === id)?.day ?? "";
+  return /^\/d\/(\d{4}-\d{2}-\d{2})$/.exec(path.value)?.[1] ?? "";
+});
+
+/** The day last on screen, which the shelf returns to. */
+export const lastDay = signal("");
+effect(() => {
+  if (openDay.value) lastDay.value = openDay.value;
+});
+
+/** The library folder this device's shelf is narrowed to, or "" for every folder. */
+export const scope = signal(read("folder") ?? "");
+effect(() => write("folder", scope.value));
+/** True in the browser on the computer running the server, null until the server has said. */
+export const desktop = signal<boolean | null>(null);
+export const mode = signal<Mode>("hdr");
+export const queue = signal<Queue>({ jobs: [], paused: false });
+/** Null until the server has sent them. */
+export const settings = signal<Settings | null>(null);
+export const maxConcurrency = signal(1);
+export const queueOpen = signal(false);
+
+/** The photographs picked in the grid, or null when the grid is not in its picking mode. */
+export const picked = signal<ReadonlySet<string> | null>(null);
+/** Rises whenever a device is paired, removed, connects or leaves. */
+export const devicesChanged = signal(0);
+
+/** The view the server holds, or will hold once everything this device has sent arrives. */
+let held: View = { assetId: "", mode: "hdr", rev: 0 };
+/** Views this device has sent that the server has not answered yet. */
+let unanswered = 0;
+
+/** Whether this device shows the same view as the other linked devices. Off, it browses on its own. */
+export const linked = signal(read("linked") !== "off");
+
+/** Where closing the open photograph leads: its day. */
+const behind = (): string => (openDay.value ? dayPath(openDay.value) : "/");
+
+const adopt = (v: View): void =>
+  batch(() => {
+    mode.value = v.mode;
+    if (v.assetId) navigate(photoPath(v.assetId), true);
+    else if (openId.value) navigate(behind(), true);
+  });
+
+export const setLinked = (on: boolean): void =>
+  batch(() => {
+    linked.value = on;
+    write("linked", on ? "on" : "off");
+    if (on) adopt(held);
+  });
+
+/** Opens a photograph, or with an empty id closes the open one. */
+export const open = (id: string, replace = false): void => navigate(id ? photoPath(id) : behind(), replace);
+
+export const upsert = (next: Asset): void => {
+  assets.value = assets.value?.map((a) => (a.id === next.id ? next : a)) ?? null;
+};
+
+export class ApiError extends Error {}
+
+const call = async (url: string, init?: RequestInit): Promise<Response> => {
+  const res = await fetch(url, init);
+  if (res.ok) return res;
+  const body: unknown = await res.json().catch(() => null);
+  const reason = typeof body === "object" && body !== null && "error" in body ? String(body.error) : res.statusText;
+  throw new ApiError(reason);
+};
+
+const request = async <T>(url: string, init?: RequestInit): Promise<T> =>
+  (await (await call(url, init)).json()) as T;
+
+let loading: AbortController | undefined;
+
+export const loadSnapshot = async (): Promise<void> => {
+  loading?.abort();
+  const controller = new AbortController();
+  loading = controller;
+  try {
+    const snap = await request<Snapshot>("/api/v1/snapshot", { signal: controller.signal });
+    batch(() => {
+      assets.value = snap.assets;
+      libraryError.value = snap.libraryError ?? "";
+      queue.value = snap.queue;
+      settings.value = snap.settings;
+      maxConcurrency.value = snap.maxConcurrency;
+      desktop.value = snap.desktop;
+      if (unanswered > 0 || snap.view.rev < held.rev) return;
+      held = snap.view;
+      // The computer keeps its own view and reports it. Other devices take the shared one.
+      if (!snap.desktop && linked.value) adopt(snap.view);
+    });
+    report();
+  } catch (err) {
+    if (!controller.signal.aborted) throw err;
+  }
+};
+
+export const renderAsset = async (
+  id: string,
+  recipe: Recipe,
+  signal: AbortSignal,
+  verify = false,
+): Promise<Asset> => {
+  const asset = await request<Asset>(`/api/v1/assets/${id}/render`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ recipe, verify }),
+    signal,
+  });
+  upsert(asset);
+  return asset;
+};
+
+const post = async (url: string, body?: unknown, method = "POST"): Promise<void> => {
+  await call(url, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+};
+
+/** Queues the photographs named, or with null every one that can be rendered. */
+export const enqueue = (ids: string[] | null, exporting: boolean): Promise<void> =>
+  post("/api/v1/queue", { ids, export: exporting });
+export const pauseQueue = (): Promise<void> => post("/api/v1/queue/pause");
+export const resumeQueue = (): Promise<void> => post("/api/v1/queue/resume");
+export const clearQueue = (): Promise<void> => post("/api/v1/queue", undefined, "DELETE");
+export const skipJob = (id: string): Promise<void> => post(`/api/v1/queue/jobs/${id}/skip`);
+export const retryJob = (id: string): Promise<void> => post(`/api/v1/queue/jobs/${id}/retry`);
+export const saveSettings = (next: Settings): Promise<void> => post("/api/v1/settings", next, "PUT");
+export const revealExports = (): Promise<void> => post("/api/v1/export/reveal");
+
+/** The network whose pairing code the computer shows, kept between visits. */
+export const pairingNetwork = signal(read("network") ?? "");
+effect(() => write("network", pairingNetwork.value));
+
+export const pair = (signal: AbortSignal): Promise<{ options: Pairing[]; expires: string }> =>
+  request("/api/v1/pair", { method: "POST", signal });
+
+export const listDevices = (signal: AbortSignal): Promise<Device[]> => request("/api/v1/devices", { signal });
+
+export const removeDevice = async (id: string): Promise<void> => {
+  await call(`/api/v1/devices/${id}`, { method: "DELETE" });
+};
+
+const RETRY_MIN_MS = 500;
+const RETRY_MAX_MS = 8000;
+
+let socket: WebSocket | undefined;
+let retry = RETRY_MIN_MS;
+const connected = signal(false);
+
+const receive = (m: ServerMessage): void => {
+  switch (m.type) {
+    case "asset.updated":
+      upsert(m.asset);
+      break;
+    case "view.changed":
+      if (m.own) {
+        unanswered = Math.max(unanswered - 1, 0);
+        held = { ...held, rev: Math.max(held.rev, m.view.rev) };
+        break;
+      }
+      // The server applies what this device sent after anything that arrives before its answer.
+      if (unanswered > 0 || m.view.rev <= held.rev) break;
+      held = m.view;
+      if (linked.value && desktop.value !== null) adopt(m.view);
+      break;
+    case "presence":
+    case "devices.changed":
+      devicesChanged.value++;
+      break;
+    case "queue":
+      queue.value = m.queue;
+      break;
+    case "queue.job": {
+      const jobs = queue.value.jobs;
+      const known = jobs.some((j) => j.id === m.job.id);
+      queue.value = {
+        ...queue.value,
+        jobs: known ? jobs.map((j) => (j.id === m.job.id ? m.job : j)) : [...jobs, m.job],
+      };
+      break;
+    }
+    case "settings":
+      settings.value = m.settings;
+      break;
+    case "library.changed":
+      void loadSnapshot();
+      break;
+  }
+};
+
+export const connect = (): void => {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${scheme}://${location.host}/api/v1/ws`);
+  socket = ws;
+  ws.onopen = () => {
+    retry = RETRY_MIN_MS;
+    // A restarted server counts its views from zero again.
+    held = { ...held, rev: 0 };
+    unanswered = 0;
+    connected.value = true;
+    // Anything missed while disconnected is in the snapshot.
+    void loadSnapshot();
+  };
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") receive(JSON.parse(e.data) as ServerMessage);
+  };
+  ws.onclose = () => {
+    if (socket === ws) {
+      socket = undefined;
+      connected.value = false;
+    }
+    setTimeout(connect, retry);
+    retry = Math.min(retry * 2, RETRY_MAX_MS);
+  };
+};
+
+/** Sends this device's view when it is linked and the server holds a different one. */
+const report = (): void => {
+  const assetId = openId.value;
+  const shown = mode.value;
+  if (!socket || !connected.value || desktop.value === null || !linked.value) return;
+  if (assetId === held.assetId && shown === held.mode) return;
+  held = { assetId, mode: shown, rev: held.rev };
+  unanswered++;
+  socket.send(JSON.stringify({ type: "view.set", view: held }));
+};
+
+effect(report);

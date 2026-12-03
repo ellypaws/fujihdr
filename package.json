@@ -1,0 +1,19 @@
+{
+  "name": "fujihdr",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:web": "rm -rf dist && bun build src/index.html --outdir dist --minify --public-path /",
+    "build": "bun run build:web && CGO_ENABLED=0 go build -o bin/fujihdr.exe ./cmd",
+    "native": "bun scripts/native.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@preact/signals": "^2.11.4",
+    "lucide-preact": "^1.85.0",
+    "preact": "^11.2.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}
