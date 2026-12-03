@@ -5,7 +5,17 @@ import { LinkButton } from "./Controls.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
 import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
 import { usePanZoom } from "./panzoom.ts";
-import { ApiError, desktop, hdrScreen, mode, open, pinched, renderAsset, settings } from "./state.ts";
+import {
+  ApiError,
+  controlsShown,
+  desktop,
+  hdrScreen,
+  mode,
+  open,
+  pinched,
+  renderAsset,
+  settings,
+} from "./state.ts";
 import { hdrUrl, originalUrl, thumbUrl, type Asset, type Recipe } from "./types.ts";
 import { morph, tile } from "./transition.ts";
 import { imageRect, type Zoom } from "./zoom.ts";
@@ -23,7 +33,7 @@ type Props = { asset: Asset; list: Asset[] };
 
 export function Viewer({ asset, list }: Props) {
   const stageRef = useRef<HTMLElement>(null);
-  const [controls, setControls] = useState(true);
+  const controls = controlsShown.value;
   /** The recipe under the user's hand, until the server has rendered it. */
   const [draft, setDraft] = useState<Recipe | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,7 +76,7 @@ export function Viewer({ asset, list }: Props) {
     stage: stageRef,
     frame,
     onTurn: turn,
-    onTap: () => setControls((shown) => !shown),
+    onTap: () => (controlsShown.value = !controlsShown.value),
   });
 
   const render = (recipe: Recipe, delay: number): void => {

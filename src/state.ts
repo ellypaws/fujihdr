@@ -81,6 +81,12 @@ export const dayPath = (day: string): string => `/d/${day}`;
 /** The photograph open in the viewer, or "" when none is. */
 export const openId = computed(() => /^\/p\/([0-9a-f]+)$/.exec(path.value)?.[1] ?? "");
 
+/** Whether the viewer shows its controls. It holds from photograph to photograph until a tap or the viewer closes. */
+export const controlsShown = signal(true);
+effect(() => {
+  if (!openId.value) controlsShown.value = true;
+});
+
 /** Every photograph in the library in the order they were taken, null until the server has sent them. */
 export const assets = signal<Asset[] | null>(null);
 /** Why the server could not read the library folder, or "". */

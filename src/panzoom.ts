@@ -6,6 +6,8 @@ import { clampZoom, zoomAt, type Zoom } from "./zoom.ts";
 /** Pointer travel before a press counts as a drag rather than a tap. */
 const DRAG_PX = 6;
 const SWIPE_PX = 40;
+/** The steepest a drag may start, as rise over run, and still turn the photograph. About 30°. */
+const SWIPE_SLOPE = 0.58;
 /** How long a tap waits for a second one before it counts as a single tap. */
 const TAP_MS = 260;
 const TAP_PX = 30;
@@ -15,7 +17,15 @@ type Point = { x: number; y: number };
 
 type Gesture =
   | { kind: "pinch"; d0: number; mx: number; my: number; z0: Zoom }
-  | { kind: "drag"; x0: number; y0: number; z0: Zoom | null; moved: boolean };
+  | {
+      kind: "drag";
+      x0: number;
+      y0: number;
+      z0: Zoom | null;
+      moved: boolean;
+      /** Decided by the drag's first movement, and kept, so a drag that starts up, down or diagonal never turns. */
+      sideways: boolean;
+    };
 
 const distance = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y);
 
@@ -81,7 +91,7 @@ export function usePanZoom({ stage, frame, onTurn, onTap }: Options) {
       gesture.current =
         a && b && base
           ? { kind: "pinch", d0: distance(a, b), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, z0: base }
-          : { kind: "drag", x0: e.clientX, y0: e.clientY, z0: zoom, moved: false };
+          : { kind: "drag", x0: e.clientX, y0: e.clientY, z0: zoom, moved: false, sideways: false };
     };
 
     const onMove = (e: PointerEvent): void => {
@@ -106,6 +116,7 @@ export function usePanZoom({ stage, frame, onTurn, onTap }: Options) {
       const dy = e.clientY - g.y0;
       if (!g.moved && Math.hypot(dx, dy) > DRAG_PX) {
         g.moved = true;
+        g.sideways = Math.abs(dy) <= Math.abs(dx) * SWIPE_SLOPE;
         el.setPointerCapture(e.pointerId);
       }
       if (g.moved && g.z0) {
@@ -120,13 +131,14 @@ export function usePanZoom({ stage, frame, onTurn, onTap }: Options) {
       if (g?.kind === "pinch") {
         lastGesture.current = performance.now();
         const rest = [...pointers.current.values()][0];
-        gesture.current = rest ? { kind: "drag", x0: rest.x, y0: rest.y, z0: zoom, moved: true } : null;
+        gesture.current = rest
+          ? { kind: "drag", x0: rest.x, y0: rest.y, z0: zoom, moved: true, sideways: false }
+          : null;
       } else if (g?.kind === "drag") {
         gesture.current = null;
         if (g.moved) lastGesture.current = performance.now();
         const dx = e.clientX - g.x0;
-        const dy = e.clientY - g.y0;
-        if (!g.z0 && Math.abs(dx) >= SWIPE_PX && Math.abs(dx) > Math.abs(dy)) onTurn(dx < 0 ? 1 : -1);
+        if (!g.z0 && g.sideways && Math.abs(dx) >= SWIPE_PX) onTurn(dx < 0 ? 1 : -1);
       }
       if (pointers.current.size === 0) setMoving(false);
     };

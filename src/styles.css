@@ -707,6 +707,11 @@ button {
   transition: margin-right 0.28s ease;
 }
 
+/* Touch moves a page only along the way it scrolls, so a diagonal stroke cannot drift it sideways. */
+.library:not(.home) {
+  touch-action: pan-y pinch-zoom;
+}
+
 .home {
   display: flex;
   flex-direction: column;
@@ -727,6 +732,7 @@ button {
   overflow-y: hidden;
   overscroll-behavior-x: contain;
   scroll-behavior: smooth;
+  touch-action: pan-x pinch-zoom;
   scrollbar-width: thin;
   user-select: none;
   -webkit-user-select: none;
@@ -755,6 +761,7 @@ button {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  touch-action: pan-y pinch-zoom;
 }
 
 .shelf[data-vertical] .track {
