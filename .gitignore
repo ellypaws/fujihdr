@@ -1,0 +1,50 @@
+# Build output
+node_modules/
+dist/
+bin/
+.toolchain/
+*.exe
+*.tsbuildinfo
+
+# Local data
+data/
+export/
+samples/
+firmware/
+cache/
+*.db
+*.db-*
+
+# Camera media
+*.RAF
+*.raf
+*.JPG
+*.jpg
+*.jpeg
+*.HIF
+*.heic
+*.avif
+*.tif
+*.MOV
+*.mov
+*.mp4
+
+# Secrets and machine-local config
+.env
+.env.*
+*.pem
+*.key
+.claude/settings.local.json
+
+# Agent notes
+.agents/
+AGENTS.md
+CLAUDE.md
+
+# OS and editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log
