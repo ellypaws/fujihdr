@@ -12,7 +12,10 @@ import {
   TriangleAlert,
   X,
 } from "lucide-preact";
+import { useState } from "preact/hooks";
+import { canRender } from "./albums.ts";
 import Counter from "./components/Counter/Counter.tsx";
+import { FolderBrowser } from "./FolderBrowser.tsx";
 import {
   ApiError,
   assets,
@@ -46,6 +49,20 @@ const duration = (seconds: number): string =>
     : new Intl.NumberFormat(undefined, { style: "unit", unit: "minute", unitDisplay: "long" }).format(
         Math.ceil(seconds / 60),
       );
+
+const EXTENSIONS: Record<Format, string> = { heic: ".HEIC", jpeg: ".JPG" };
+
+/** Where the server saves a photograph under the export folder. It fills the pattern in the same way. */
+const savedAs = (pattern: string, a: Asset, format: Format): string => {
+  const values: Record<string, string> = { name: a.name, date: a.day, film: a.shot.film };
+  const parts = pattern.split(/[\\/]/).map((part) =>
+    part
+      .replace(/\{(name|date|film)\}/g, (_, token: string) => values[token] ?? "")
+      .replace(/[<>:"/\\|?*]/g, "-")
+      .replace(/^[. ]+|[. ]+$/g, ""),
+  );
+  return parts.filter(Boolean).join("/") + EXTENSIONS[format];
+};
 
 const failure = signal<string | null>(null);
 
@@ -107,8 +124,14 @@ export function QueuePanel({ covered }: { covered: boolean }) {
   const list = assets.value ?? [];
   const byId = new Map(list.map((a) => [a.id, a]));
   const { finished, failures, total, left, each } = tally(q.jobs);
-  const renderable = list.filter((a) => a.hasRaw && !a.problem);
+  const renderable = list.filter(canRender);
   const unrendered = renderable.filter((a) => !a.hdr).length;
+  const [browsing, setBrowsing] = useState(false);
+  /** The file name as typed, until the server has taken it. */
+  const [draft, setDraft] = useState<string | null>(null);
+  const pattern = draft ?? chosen?.pattern ?? "";
+  // The preview names a real photograph: the next one in the queue, or the library's first.
+  const sample = byId.get(q.jobs.find((j) => j.state === "waiting" || j.state === "running")?.id ?? "") ?? list[0];
   const pace =
     chosen && each > 0 && left > 0 && !q.paused
       ? { rate: (chosen.concurrency * 60) / each, left: (left * each) / chosen.concurrency }
@@ -237,15 +260,16 @@ export function QueuePanel({ covered }: { covered: boolean }) {
             </label>
             {desktop.value && (
               <>
-                <label class="field">
-                  <span>Folder</span>
-                  <input
-                    key={chosen.folder}
-                    type="text"
-                    spellcheck={false}
-                    defaultValue={chosen.folder}
-                    onChange={(e) => change({ folder: e.currentTarget.value })}
-                  />
+                <div class="field">
+                  <span id="export-folder">Folder</span>
+                  <button
+                    type="button"
+                    class="path"
+                    aria-labelledby="export-folder export-folder-path"
+                    onClick={() => setBrowsing(true)}
+                  >
+                    <bdi id="export-folder-path">{chosen.folder}</bdi>
+                  </button>
                   <button
                     type="button"
                     class="icon"
@@ -254,22 +278,43 @@ export function QueuePanel({ covered }: { covered: boolean }) {
                   >
                     <FolderOpen />
                   </button>
-                </label>
+                </div>
+                {browsing && (
+                  <FolderBrowser
+                    title="Export folder"
+                    folder={chosen.folder}
+                    creates
+                    onChoose={(folder) => saveSettings({ ...chosen, folder })}
+                    onClose={() => setBrowsing(false)}
+                  />
+                )}
                 <label class="field">
                   <span>File name</span>
                   <input
-                    key={chosen.pattern}
                     type="text"
                     spellcheck={false}
-                    defaultValue={chosen.pattern}
+                    value={pattern}
                     aria-describedby="pattern-hint"
-                    onChange={(e) => change({ pattern: e.currentTarget.value })}
+                    onInput={(e) => setDraft(e.currentTarget.value)}
+                    onChange={() => {
+                      if (draft === null || draft === chosen.pattern) setDraft(null);
+                      else act(saveSettings({ ...chosen, pattern: draft }).then(() => setDraft(null)));
+                    }}
                   />
                 </label>
-                <p class="note" id="pattern-hint">
-                  {"{name}"} is the camera's file name, {"{date}"} the capture date and {"{film}"} the film simulation.
-                </p>
               </>
+            )}
+            {sample && (
+              <div class="option">
+                <span>Saved as</span>
+                <output class="saved">{savedAs(pattern, sample, chosen.format)}</output>
+              </div>
+            )}
+            {desktop.value && (
+              <p class="note" id="pattern-hint">
+                {"{name}"} is the camera's file name, {"{date}"} the capture date and {"{film}"} the film simulation. A
+                slash starts a folder.
+              </p>
             )}
           </section>
         )}

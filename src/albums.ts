@@ -3,6 +3,9 @@ import type { Asset } from "./types.ts";
 /** The photographs taken on one day, in the order they were taken. */
 export type Album = { day: string; photos: Asset[] };
 
+/** True for a photograph the queue can render: one with a RAW the camera did not merge itself. */
+export const canRender = (a: Asset): boolean => a.hasRaw && !a.problem;
+
 /** True for a photograph in folder or anywhere under it. An empty folder takes every photograph. */
 export const inFolder = (a: Asset, folder: string): boolean =>
   !folder || a.folder === folder || a.folder.startsWith(`${folder}/`);

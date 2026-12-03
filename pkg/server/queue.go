@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -32,7 +33,7 @@ type job struct {
 	Error string `json:"error,omitempty"`
 	// Seconds is how long a finished job ran.
 	Seconds float64 `json:"seconds,omitempty"`
-	// File is the name the photograph was exported under.
+	// File is where the photograph was exported, under the export folder.
 	File string `json:"file,omitempty"`
 }
 
@@ -50,8 +51,9 @@ type settings struct {
 	Format string `json:"format"`
 	// Folder is where exports are written.
 	Folder string `json:"folder"`
-	// Pattern names an exported file, without its extension. {name}, {date} and {film} stand
-	// for the photograph's file name, capture date and film simulation.
+	// Pattern names an exported file under the export folder, without its extension. {name},
+	// {date} and {film} stand for the photograph's file name, capture date and film
+	// simulation, and a slash starts a folder.
 	Pattern string `json:"pattern"`
 	// Library is the folder the photographs are read from, with its subfolders.
 	Library string `json:"library"`
@@ -78,7 +80,7 @@ func (s *Server) restore() {
 		Concurrency: min(s.renderer.widest(), 4),
 		Format:      "heic",
 		Folder:      full(s.cfg.Export),
-		Pattern:     "{name} HDR",
+		Pattern:     "{date}/{name}",
 		Library:     full("samples"),
 	}
 	if data, err := os.ReadFile(s.settingsFile()); err == nil {
@@ -124,25 +126,38 @@ func (s *Server) check(c settings) error {
 		return errors.New("the file name must include {name}, or photographs would overwrite each other")
 	}
 	rest := strings.NewReplacer("{name}", "", "{date}", "", "{film}", "").Replace(c.Pattern)
-	if strings.ContainsAny(rest, `{}<>:"/\|?*`) {
-		return errors.New(`the file name can hold {name}, {date} and {film}, and none of < > : " / \ | ? *`)
+	if strings.ContainsAny(rest, `{}<>:"\|?*`) {
+		return errors.New(`the file name can hold {name}, {date} and {film}, and none of < > : " \ | ? *`)
+	}
+	for part := range strings.SplitSeq(c.Pattern, "/") {
+		if strings.Trim(part, ". ") == "" {
+			return errors.New("each folder in the file name needs a name")
+		}
 	}
 	return nil
 }
 
-// fileName fills an export pattern in for a photograph.
+// fileName fills an export pattern in for a photograph. The result is a path with forward
+// slashes, one folder deep for each slash in the pattern.
 func fileName(pattern string, a *asset) string {
-	name := strings.NewReplacer(
+	fill := strings.NewReplacer(
 		"{name}", a.Name,
-		"{date}", a.Captured.Format("2006-01-02"),
+		"{date}", a.Captured.Format(time.DateOnly),
 		"{film}", a.Shot.Film,
-	).Replace(pattern)
-	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if strings.ContainsRune(`<>:"/\|?*`, r) {
-			return '-'
-		}
-		return r
-	}, name))
+	)
+	parts := strings.Split(pattern, "/")
+	for i, part := range parts {
+		part = strings.Map(func(r rune) rune {
+			if strings.ContainsRune(`<>:"/\|?*`, r) {
+				return '-'
+			}
+			return r
+		}, fill.Replace(part))
+		// Windows drops the dots and spaces a name ends with, and a name of dots alone would
+		// climb out of the export folder.
+		parts[i] = strings.Trim(part, ". ")
+	}
+	return path.Join(parts...)
 }
 
 // pump starts waiting jobs while there is room. The caller holds s.mu.
@@ -209,21 +224,23 @@ func (s *Server) work(j *job) {
 	saveJSON(s.queueFile(), s.queue)
 }
 
-// export writes a rendering into the export folder and returns the file's name.
+// export writes a rendering into the export folder and returns the file's path under it.
+// Extensions are capitals, as on Apple's devices.
 func (s *Server) export(a *asset, out *rendering, chosen settings) (string, error) {
-	src, ext := s.renderer.file(a.ID, out.Hash), ".jpg"
+	src, ext := s.renderer.file(a.ID, out.Hash), ".JPG"
 	if chosen.Format == "heic" {
 		var err error
 		if src, err = s.renderer.heic(s.ctx, a.ID, out.Hash); err != nil {
 			return "", err
 		}
-		ext = ".heic"
-	}
-	if err := os.MkdirAll(chosen.Folder, 0o755); err != nil {
-		return "", err
+		ext = ".HEIC"
 	}
 	name := fileName(chosen.Pattern, a) + ext
-	return name, copyFile(src, filepath.Join(chosen.Folder, name))
+	dst := filepath.Join(chosen.Folder, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", err
+	}
+	return name, copyFile(src, dst)
 }
 
 // changed saves the queue and sends all of it. The caller holds s.mu, as for every queue
@@ -322,7 +339,7 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	}
 	next.Folder = filepath.Clean(strings.TrimSpace(next.Folder))
 	next.Library = filepath.Clean(strings.TrimSpace(next.Library))
-	next.Pattern = strings.TrimSpace(next.Pattern)
+	next.Pattern = strings.ReplaceAll(strings.TrimSpace(next.Pattern), `\`, "/")
 	if err := s.check(next); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return

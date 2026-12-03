@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "preact/hooks";
 import { ArrowLeft, Check } from "lucide-preact";
-import { formatDay } from "./albums.ts";
+import { canRender, formatDay } from "./albums.ts";
 import { LinkButton, ThemeButton } from "./Controls.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
 import { act, QueueButton } from "./Queue.tsx";
@@ -16,8 +16,6 @@ type Props = {
   /** True while a photograph is open over the grid. */
   covered: boolean;
 };
-
-const canRender = (a: Asset): boolean => a.hasRaw && !a.problem;
 
 /** One day's photographs. */
 export function Grid({ day, list, covered }: Props) {

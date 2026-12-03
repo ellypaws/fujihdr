@@ -87,7 +87,7 @@ export type Job = {
   error?: string;
   /** How long a finished job ran. */
   seconds?: number;
-  /** The name the photograph was exported under. */
+  /** Where the photograph was exported, under the export folder. */
   file?: string;
 };
 
@@ -102,7 +102,7 @@ export type Settings = {
   concurrency: number;
   format: Format;
   folder: string;
-  /** Names an exported file, without its extension, from {name}, {date} and {film}. */
+  /** Names an exported file, without its extension, from {name}, {date} and {film}. A slash starts a folder. */
   pattern: string;
   /** The folder the photographs are read from, with its subfolders. */
   library: string;
@@ -117,6 +117,11 @@ export type Snapshot = {
   maxConcurrency: number;
   libraryError?: string;
 };
+
+export type FolderEntry = { name: string; path: string };
+
+/** The folders inside one folder on the computer. path is "" for the list of drives. */
+export type FolderListing = { path: string; entries: FolderEntry[] };
 
 export type Pairing = {
   /** The network the link goes through: "Tailscale" or a network adapter's name. */

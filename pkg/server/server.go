@@ -258,6 +258,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/queue/jobs/{id}/retry", s.move(waiting, failed, skipped))
 	mux.HandleFunc("PUT /api/v1/settings", s.configure)
 	mux.HandleFunc("POST /api/v1/export/reveal", s.reveal)
+	mux.HandleFunc("POST /api/v1/folders", s.folders)
 	mux.HandleFunc("POST /api/v1/pair", s.pair)
 	mux.HandleFunc("GET /api/v1/devices", s.listDevices)
 	mux.HandleFunc("DELETE /api/v1/devices/{id}", s.removeDevice)
@@ -446,7 +447,7 @@ func (s *Server) hdr(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "that rendering is gone")
 		return
 	}
-	kind, ext := "image/jpeg", ".jpg"
+	kind, ext := "image/jpeg", ".JPG"
 	if r.URL.Query().Has("download") {
 		s.mu.Lock()
 		chosen := s.settings
@@ -459,9 +460,11 @@ func (s *Server) hdr(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
-			kind, ext = "image/heic", ".heic"
+			kind, ext = "image/heic", ".HEIC"
 		}
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fileName(chosen.Pattern, a) + ext}))
+		// A download has no folders, so it takes the last part of the name.
+		name := path.Base(fileName(chosen.Pattern, a)) + ext
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 		// The same address gives another file once the format setting changes.
 		w.Header().Set("Cache-Control", "no-store")
 	} else {

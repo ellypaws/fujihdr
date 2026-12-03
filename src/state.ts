@@ -2,6 +2,7 @@ import { batch, computed, effect, signal } from "@preact/signals";
 import type {
   Asset,
   Device,
+  FolderListing,
   Mode,
   Pairing,
   Queue,
@@ -220,6 +221,15 @@ export const skipJob = (id: string): Promise<void> => post(`/api/v1/queue/jobs/$
 export const retryJob = (id: string): Promise<void> => post(`/api/v1/queue/jobs/${id}/retry`);
 export const saveSettings = (next: Settings): Promise<void> => post("/api/v1/settings", next, "PUT");
 export const revealExports = (): Promise<void> => post("/api/v1/export/reveal");
+
+/** Lists the folders inside a folder on the computer, or with "" its drives. */
+export const listFolders = (path: string, signal: AbortSignal): Promise<FolderListing> =>
+  request("/api/v1/folders", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path }),
+    signal,
+  });
 
 /** The network whose pairing code the computer shows, kept between visits. */
 export const pairingNetwork = signal(read("network") ?? "");

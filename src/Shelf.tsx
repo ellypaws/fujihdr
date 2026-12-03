@@ -3,17 +3,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { CSSProperties, RefObject, TargetedFocusEvent, TargetedMouseEvent } from "preact";
 import { signal } from "@preact/signals";
-import { Layers } from "lucide-preact";
-import { albumsOf, foldersOf, formatDay, inFolder, type Album } from "./albums.ts";
+import { Check, Layers } from "lucide-preact";
+import { albumsOf, canRender, foldersOf, formatDay, inFolder, type Album } from "./albums.ts";
 import { LinkButton, ThemeButton } from "./Controls.tsx";
-import { LibraryButton } from "./LibraryDialog.tsx";
+import { LibraryButton } from "./FolderBrowser.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
 import { Pile } from "./Pile.tsx";
-import { QueueButton } from "./Queue.tsx";
+import { act, QueueButton } from "./Queue.tsx";
 import Counter from "./components/Counter/Counter.tsx";
 import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
 import { useDragScroll } from "./dragScroll.ts";
-import { dayPath, desktop, landscape, lastDay, libraryError, navigate, scope } from "./state.ts";
+import { dayPath, desktop, enqueue, landscape, lastDay, libraryError, navigate, queueOpen, scope } from "./state.ts";
 import { morph, tile } from "./transition.ts";
 import { thumbUrl, type Asset } from "./types.ts";
 
@@ -114,13 +114,47 @@ export function Shelf({ all }: Props) {
   useDragScroll(shelfRef, vertical ? "y" : "x");
   const size = useSize(shelfRef);
 
-  const featureAt = albums.findIndex((a) => a.day === featuredDay.value);
+  /** The days picked for the queue, or null when the shelf is not in its picking mode. */
+  const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null);
+  /** Where a shift-click's range starts. */
+  const anchor = useRef<number | null>(null);
+
+  // No album is featured while days are picked.
+  const featureAt = chosen ? -1 : albums.findIndex((a) => a.day === featuredDay.value);
   const feature = (album: Album | null): void => {
     featuredDay.value = album?.day ?? null;
   };
   const toggle = (album: Album): void => feature(album.day === featuredDay.value ? null : album);
   const show = (album: Album, from: Element | null): void =>
     morph(from, "move", () => navigate(dayPath(album.day)), () => tile(album.photos[0]!.id));
+
+  const pick = (at: number, range: boolean): void => {
+    if (!chosen || !albums[at]!.photos.some(canRender)) return;
+    const next = new Set(chosen);
+    const from = range && anchor.current !== null ? anchor.current : at;
+    const adding = from !== at || !next.has(albums[at]!.day);
+    for (let i = Math.min(from, at); i <= Math.max(from, at); i++) {
+      const album = albums[i]!;
+      if (!album.photos.some(canRender)) continue;
+      if (adding) next.add(album.day);
+      else next.delete(album.day);
+    }
+    anchor.current = at;
+    setChosen(next);
+  };
+
+  const startPicking = (): void => {
+    anchor.current = null;
+    setChosen(new Set());
+  };
+
+  const send = (exporting: boolean): void => {
+    if (!chosen) return;
+    const ids = albums.filter((a) => chosen.has(a.day)).flatMap((a) => a.photos.filter(canRender).map((p) => p.id));
+    act(enqueue(ids, exporting));
+    setChosen(null);
+    queueOpen.value = true;
+  };
 
   const cancelPress = (): void => {
     if (press.current) clearTimeout(press.current.timer);
@@ -131,6 +165,10 @@ export function Shelf({ all }: Props) {
     const onKey = (e: KeyboardEvent): void => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (chosen) {
+        if (e.key === "Escape") setChosen(null);
+        return;
+      }
       const step = (d: number): void => {
         const i = featureAt < 0 ? (d > 0 ? 0 : albums.length - 1) : featureAt + d;
         feature(albums[Math.min(Math.max(i, 0), albums.length - 1)] ?? null);
@@ -211,31 +249,63 @@ export function Shelf({ all }: Props) {
   return (
     <div class="library home">
       <header class="top">
-        <h1>FujiHDR</h1>
-        <span class="count total">{list.length === 1 ? "1 photograph" : `${list.length} photographs`}</span>
-        {folders.length > 1 && (
-          <select
-            class="select"
-            aria-label="Folder"
-            value={folder}
-            onChange={(e) => {
-              scope.value = e.currentTarget.value;
-            }}
-          >
-            <option value="">All folders</option>
-            {folders.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
+        {chosen ? (
+          <>
+            <span class="count" role="status">
+              {chosen.size} selected
+            </span>
+            <span class="spacer" />
+            <button
+              type="button"
+              class="text"
+              onClick={() => setChosen(new Set(albums.filter((a) => a.photos.some(canRender)).map((a) => a.day)))}
+            >
+              All
+            </button>
+            <button type="button" class="text" disabled={chosen.size === 0} onClick={() => send(false)}>
+              Render
+            </button>
+            <button type="button" class="text" disabled={chosen.size === 0} onClick={() => send(true)}>
+              Export
+            </button>
+            <button type="button" class="text" onClick={() => setChosen(null)}>
+              Done
+            </button>
+          </>
+        ) : (
+          <>
+            <h1>FujiHDR</h1>
+            <span class="count total">{list.length === 1 ? "1 photograph" : `${list.length} photographs`}</span>
+            {folders.length > 1 && (
+              <select
+                class="select"
+                aria-label="Folder"
+                value={folder}
+                onChange={(e) => {
+                  scope.value = e.currentTarget.value;
+                }}
+              >
+                <option value="">All folders</option>
+                {folders.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            )}
+            <span class="spacer" />
+            {list.some(canRender) && (
+              <button type="button" class="text" onClick={startPicking}>
+                Select
+              </button>
+            )}
+            <QueueButton />
+            {desktop.value && <LibraryButton />}
+            {desktop.value && <PhoneButton />}
+            <LinkButton />
+            <ThemeButton />
+          </>
         )}
-        <span class="spacer" />
-        <QueueButton />
-        {desktop.value && <LibraryButton />}
-        {desktop.value && <PhoneButton />}
-        <LinkButton />
-        <ThemeButton />
       </header>
       <div class="shelf-frame">
         <main
@@ -257,6 +327,7 @@ export function Shelf({ all }: Props) {
                   const isFeatured = i === featureAt;
                   const [first, ...rest] = album.photos;
                   const count = album.photos.length;
+                  const pickable = album.photos.some(canRender);
                   return (
                     <div
                       key={album.day}
@@ -269,8 +340,16 @@ export function Shelf({ all }: Props) {
                         href={dayPath(album.day)}
                         data-day={album.day}
                         draggable={false}
+                        role={chosen ? "checkbox" : undefined}
+                        aria-checked={chosen ? chosen.has(album.day) : undefined}
+                        aria-disabled={chosen && !pickable ? true : undefined}
                         style={place({ ...item.cover, h: item.cover.h + CAPTION })}
                         onClick={(e: TargetedMouseEvent<HTMLAnchorElement>) => {
+                          if (chosen) {
+                            e.preventDefault();
+                            pick(i, e.shiftKey);
+                            return;
+                          }
                           if (pressed.current) {
                             pressed.current = false;
                             e.preventDefault();
@@ -280,14 +359,19 @@ export function Shelf({ all }: Props) {
                           e.preventDefault();
                           show(album, e.currentTarget.querySelector(".cover"));
                         }}
+                        onKeyDown={(e) => {
+                          if (!chosen || e.key !== " ") return;
+                          e.preventDefault();
+                          pick(i, e.shiftKey);
+                        }}
                         onContextMenu={(e) => {
                           e.preventDefault();
-                          if (pressed.current) return;
+                          if (pressed.current || chosen) return;
                           toggle(album);
                         }}
                         onPointerDown={(e) => {
                           pressed.current = false;
-                          if (e.pointerType !== "touch") return;
+                          if (e.pointerType !== "touch" || chosen) return;
                           cancelPress();
                           press.current = {
                             x: e.clientX,
@@ -307,7 +391,7 @@ export function Shelf({ all }: Props) {
                         onPointerUp={cancelPress}
                         onPointerCancel={cancelPress}
                         onFocus={(e: TargetedFocusEvent<HTMLAnchorElement>) => {
-                          if (e.currentTarget.matches(":focus-visible")) feature(album);
+                          if (!chosen && e.currentTarget.matches(":focus-visible")) feature(album);
                         }}
                       >
                         <span class="stack" style={{ height: `${item.cover.h}px` }}>
@@ -334,6 +418,11 @@ export function Shelf({ all }: Props) {
                             alt=""
                             draggable={false}
                           />
+                          {chosen && pickable && (
+                            <span class="pick">
+                              <Check />
+                            </span>
+                          )}
                         </span>
                         <span class="caption">
                           <span>{formatDay(album.day)}</span>
