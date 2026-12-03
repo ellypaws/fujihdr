@@ -42,8 +42,18 @@ export type Rendering = {
   check?: { planError: number; peakStops: number };
 };
 
-/** How the camera was set, as the JPEG records it. */
+/** How the camera was set, as the JPEG records it. Numbers are 0 and strings empty when unknown. */
 export type Shot = {
+  lensMake: string;
+  lensModel: string;
+  /** In millimetres, as the lens was set. */
+  focalLength: number;
+  aperture: number;
+  iso: number;
+  /** Exposure time in seconds. */
+  shutter: number;
+  /** Exposure compensation in stops. */
+  exposureBias: number;
   /** Film simulation name, empty when unknown. */
   film: string;
   /** Dynamic range setting in percent, 0 when unknown. */

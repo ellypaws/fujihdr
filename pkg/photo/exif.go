@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -19,8 +20,20 @@ type jpegTags struct {
 	Taken time.Time
 }
 
-// Shot is how the camera was set for a photograph, as its JPEG's maker note records it.
+// Shot is how the camera was set for a photograph, as its JPEG's EXIF and maker note record
+// it. Numbers are 0 and strings empty when the file does not say.
 type Shot struct {
+	LensMake  string `json:"lensMake"`
+	LensModel string `json:"lensModel"`
+	// FocalLength is in millimetres, as the lens was set, not its 35 mm equivalent.
+	FocalLength float64 `json:"focalLength"`
+	// Aperture is the f-number.
+	Aperture float64 `json:"aperture"`
+	ISO      int     `json:"iso"`
+	// Shutter is the exposure time in seconds.
+	Shutter float64 `json:"shutter"`
+	// ExposureBias is the exposure compensation in stops.
+	ExposureBias float64 `json:"exposureBias"`
 	// Film names the film simulation. It is empty when the file does not say or the code is
 	// not a known one.
 	Film string `json:"film"`
@@ -111,6 +124,33 @@ func parseTIFF(t []byte, tags *jpegTags) {
 			visit(order.Uint16(t[at:]), at+8)
 		}
 	}
+	// rational reads the RATIONAL or SRATIONAL a value field points at.
+	rational := func(value int, signed bool) float64 {
+		at := int(order.Uint32(t[value:]))
+		if at+8 > len(t) {
+			return 0
+		}
+		num, den := order.Uint32(t[at:]), order.Uint32(t[at+4:])
+		switch {
+		case den == 0:
+			return 0
+		case signed:
+			return float64(int32(num)) / float64(int32(den))
+		}
+		return float64(num) / float64(den)
+	}
+	// text reads an ASCII value, which sits in the value field itself when it fits there.
+	text := func(value int) string {
+		n, at := int(order.Uint32(t[value-4:])), value
+		if n > 4 {
+			at = int(order.Uint32(t[value:]))
+		}
+		if at+n > len(t) {
+			return ""
+		}
+		s, _, _ := strings.Cut(string(t[at:at+n]), "\x00")
+		return strings.TrimSpace(s)
+	}
 	walk(int(order.Uint32(t[4:])), func(tag uint16, value int) {
 		switch tag {
 		case 0x0112:
@@ -126,9 +166,23 @@ func parseTIFF(t []byte, tags *jpegTags) {
 					if at := int(order.Uint32(t[value:])); at+len(layout) <= len(t) {
 						tags.Taken, _ = time.ParseInLocation(layout, string(t[at:at+len(layout)]), time.Local)
 					}
+				case 0x829a:
+					tags.Shot.Shutter = rational(value, false)
+				case 0x829d:
+					tags.Shot.Aperture = rational(value, false)
+				case 0x8827:
+					tags.Shot.ISO = int(order.Uint16(t[value:]))
+				case 0x9204:
+					tags.Shot.ExposureBias = rational(value, true)
+				case 0x920a:
+					tags.Shot.FocalLength = rational(value, false)
+				case 0xa433:
+					tags.Shot.LensMake = text(value)
+				case 0xa434:
+					tags.Shot.LensModel = text(value)
 				case 0x927c:
 					if at := int(order.Uint32(t[value:])); at < len(t) {
-						tags.Shot = parseFujiNote(t[at:])
+						parseFujiNote(t[at:], &tags.Shot)
 					}
 				}
 			})
@@ -138,15 +192,14 @@ func parseTIFF(t []byte, tags *jpegTags) {
 
 // parseFujiNote reads a Fujifilm maker note, which is little endian whatever the file is and
 // counts its offsets from its own start.
-func parseFujiNote(m []byte) Shot {
-	var shot Shot
+func parseFujiNote(m []byte, shot *Shot) {
 	if len(m) < 14 || string(m[:8]) != "FUJIFILM" {
-		return shot
+		return
 	}
 	order := binary.LittleEndian
 	dir := int(order.Uint32(m[8:]))
 	if dir+2 > len(m) {
-		return shot
+		return
 	}
 	var plus bool
 	for e := range int(order.Uint16(m[dir:])) {
@@ -170,5 +223,4 @@ func parseFujiNote(m []byte) Shot {
 	if shot.HDR && plus {
 		shot.HDRLevel = "PLUS"
 	}
-	return shot
 }

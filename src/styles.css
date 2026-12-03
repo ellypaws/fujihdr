@@ -419,13 +419,51 @@ button {
   left: max(10px, env(safe-area-inset-left));
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
+  max-width: calc(100vw - 20px);
   padding: 5px 6px;
   border-radius: 4px;
   background: var(--tint);
   pointer-events: none;
   transition: opacity 0.25s ease;
+}
+
+.reading {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 2px;
+  padding-inline: 2px;
+  font-size: 16px;
+  font-weight: 300;
+  font-variant-numeric: tabular-nums;
+  line-height: 22px;
+  white-space: nowrap;
+}
+
+.reading small {
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.reading svg {
+  width: 14px;
+  height: 14px;
+  margin-right: 1px;
+  align-self: center;
+  fill: currentColor;
+}
+
+.lens {
+  min-width: 0;
+  padding-inline: 2px;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .badge {

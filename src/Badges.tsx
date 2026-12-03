@@ -63,6 +63,86 @@ function RangeBadge({ heading, value, label }: { heading: string; value: string;
   );
 }
 
+/** Up to one decimal, without a trailing ".0". */
+const short = (n: number): string => String(Number(n.toFixed(1)));
+
+/** Whole seconds and fractions the way the camera counts them: 1/500, 1/8, 0.8", 2". */
+function shutterText(seconds: number): string {
+  const per = 1 / seconds;
+  return per >= 2 ? `1/${Math.round(per)}` : `${short(seconds)}"`;
+}
+
+const THIRDS = ["", "⅓", "⅔"];
+
+/** Compensation rounded to the camera's third-stop steps, as +1⅔. */
+function biasText(stops: number): string {
+  const thirds = Math.round(Math.abs(stops) * 3);
+  const whole = Math.floor(thirds / 3);
+  const part = THIRDS[thirds % 3];
+  return `${stops > 0 ? "+" : "−"}${whole > 0 || !part ? whole : ""}${part}`;
+}
+
+/** The lens as maker and model, with Sigma's release year dropped and f-numbers written ƒ1.8. */
+function lensName(make: string, model: string): string {
+  let name = model;
+  if (/^sigma$/i.test(make)) name = name.replace(/\s+0\d\d$/, "");
+  name = name.replace(/\b(\d{2,3})\/(\d+(?:\.\d+)?)\b/, "$1mm ƒ$2").replace(/(?<=[\dm\s])F(?=\d)/g, "ƒ");
+  const maker = /^fujifilm$/i.test(make) || name.toLowerCase().startsWith(make.toLowerCase()) ? "" : make;
+  // Makers that record their name in capitals, such as VILTROX, read as words.
+  const shown = maker.length > 4 && maker === maker.toUpperCase() ? maker[0] + maker.slice(1).toLowerCase() : maker;
+  return shown ? `${shown} ${name}` : name;
+}
+
+/** The camera's exposure compensation mark: a plus over a minus, split by the diagonal. */
+function BiasMark() {
+  return (
+    <svg viewBox="0 0 14 14" aria-hidden="true">
+      <path fill-rule="evenodd" d="M0 0h14v14H0zM1 1h11L1 12zM8 10h4v1H8z" />
+      <path d="M2 4h5v1H2zM4 2h1v5H4z" />
+    </svg>
+  );
+}
+
+/** Exposure and lens, with the small labels the camera's playback screen puts before each value. */
+export function ShotReadout({ shot }: { shot: Shot }) {
+  const lens = shot.lensModel && lensName(shot.lensMake, shot.lensModel);
+  const bias = Math.round(shot.exposureBias * 3) !== 0;
+  return (
+    <>
+      {shot.focalLength > 0 && (
+        <span class="reading" role="img" aria-label={`Focal length ${short(shot.focalLength)} mm`}>
+          {short(shot.focalLength)}mm
+        </span>
+      )}
+      {shot.shutter > 0 && (
+        <span class="reading" role="img" aria-label={`Shutter speed ${shutterText(shot.shutter)} s`}>
+          <small>S.S.</small>
+          {shutterText(shot.shutter)}
+        </span>
+      )}
+      {shot.aperture > 0 && (
+        <span class="reading" role="img" aria-label={`Aperture f/${short(shot.aperture)}`}>
+          <small>F</small>
+          {short(shot.aperture)}
+        </span>
+      )}
+      {shot.iso > 0 && (
+        <span class="reading" role="img" aria-label={`ISO ${shot.iso}`}>
+          <small>ISO</small>
+          {shot.iso}
+        </span>
+      )}
+      {bias && (
+        <span class="reading" role="img" aria-label={`Exposure compensation ${biasText(shot.exposureBias)} stops`}>
+          <BiasMark />
+          {biasText(shot.exposureBias)}
+        </span>
+      )}
+      {lens && <span class="lens">{lens}</span>}
+    </>
+  );
+}
+
 export function ShotBadges({ shot }: { shot: Shot }) {
   return (
     <>

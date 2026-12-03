@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ArrowLeft, Download, Focus, LoaderCircle, TriangleAlert } from "lucide-preact";
-import { ShotBadges } from "./Badges.tsx";
+import { ShotBadges, ShotReadout } from "./Badges.tsx";
 import { LinkButton } from "./Controls.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
 import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
@@ -184,6 +184,7 @@ export function Viewer({ asset, list }: Props) {
       </main>
       <div class="tags">
         <ShotBadges shot={asset.shot} />
+        <ShotReadout shot={asset.shot} />
         {tags.map((tag) => (
           <span key={tag} class="tag">
             {tag}
