@@ -38,6 +38,7 @@ export function Viewer({ asset, list }: Props) {
   const [draft, setDraft] = useState<Recipe | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [explained, setExplained] = useState(false);
   /** The HDR file on screen. A new one replaces it only once it has loaded. */
   const [front, setFront] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -206,15 +207,32 @@ export function Viewer({ asset, list }: Props) {
           <GradualBlur position="bottom" height="100%" strength={1.2} layers={6} tint="var(--tint)" zIndex={0} />
         </div>
         <div class="bar-main">
+          {trouble && explained && (
+            <p class="reason" id="reason">
+              <span>{trouble}</span>
+              {asset.hasRaw && !hdr && (
+                <button type="button" class="text" disabled={busy} onClick={() => render(recipe, 0)}>
+                  Try again
+                </button>
+              )}
+            </p>
+          )}
           <div class="bar-group">
             <button type="button" class="icon" aria-label="Back to the day" onClick={close}>
               <ArrowLeft />
             </button>
             <span class="name">{asset.name}</span>
             {trouble && (
-              <span class="trouble" role="img" aria-label={trouble} title={trouble}>
+              <button
+                type="button"
+                class="icon latch"
+                aria-label="Problem"
+                aria-expanded={explained}
+                aria-controls="reason"
+                onClick={() => setExplained(!explained)}
+              >
                 <TriangleAlert />
-              </span>
+              </button>
             )}
             {(busy || asset.refining) && <LoaderCircle class="spin" role="status" aria-label="Rendering" />}
           </div>

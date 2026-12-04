@@ -73,7 +73,8 @@ button {
 }
 
 .icon:hover,
-.latch[aria-pressed="true"] {
+.latch[aria-pressed="true"],
+.latch[aria-expanded="true"] {
   background: var(--hover);
 }
 
@@ -494,18 +495,16 @@ button {
   white-space: nowrap;
 }
 
-.trouble {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-}
-
-.trouble svg {
-  width: 18px;
-  height: 18px;
-  stroke-width: 1.75;
+/* Takes a row of its own above the controls. */
+.reason {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 0 6px;
+  font-size: 13px;
+  line-height: 1.4;
 }
 
 .spin {
