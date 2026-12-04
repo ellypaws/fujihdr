@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-preact";
 import { useState } from "preact/hooks";
-import { canRender } from "./albums.ts";
+import { wanted } from "./albums.ts";
 import Counter from "./components/Counter/Counter.tsx";
 import { FolderBrowser } from "./FolderBrowser.tsx";
 import {
@@ -124,7 +124,7 @@ export function QueuePanel({ covered }: { covered: boolean }) {
   const list = assets.value ?? [];
   const byId = new Map(list.map((a) => [a.id, a]));
   const { finished, failures, total, left, each } = tally(q.jobs);
-  const renderable = list.filter(canRender);
+  const renderable = list.filter(wanted);
   const unrendered = renderable.filter((a) => !a.hdr).length;
   const [browsing, setBrowsing] = useState(false);
   /** The file name as typed, until the server has taken it. */

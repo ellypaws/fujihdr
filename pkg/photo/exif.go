@@ -1,8 +1,11 @@
 package photo
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"image"
+	"image/jpeg"
 	"os"
 	"strings"
 	"time"
@@ -18,6 +21,8 @@ type jpegTags struct {
 	// Taken is when the shutter fired, on the camera's own clock. It is zero when the file
 	// does not say.
 	Taken time.Time
+	// thumb is the small JPEG the camera embeds, nil when there is none.
+	thumb []byte
 }
 
 // Shot is how the camera was set for a photograph, as its JPEG's EXIF and maker note record
@@ -66,11 +71,51 @@ var filmNames = map[uint16]string{
 // pictureModeHDR is the maker note's picture mode for the HDR drive mode.
 const pictureModeHDR = 0x30
 
-// ReadShot reads the camera settings a JPEG file records and when it was taken. The time is
-// zero when the file does not say.
-func ReadShot(path string) (Shot, time.Time, error) {
+// Facts are what the head of a camera JPEG tells about a photograph without decoding it.
+type Facts struct {
+	Shot Shot
+	// Taken is when the shutter fired on the camera's clock, zero when the file does not say.
+	Taken time.Time
+	// Black is true when the photograph is black all over, as one taken with the lens cap on.
+	Black bool
+}
+
+// ReadFacts reads the head of a camera JPEG file.
+func ReadFacts(path string) (Facts, error) {
 	tags, err := readJPEGTags(path)
-	return tags.Shot, tags.Taken, err
+	return Facts{Shot: tags.Shot, Taken: tags.Taken, Black: isBlack(tags.thumb)}, err
+}
+
+// blackLevel is the brightness, of 255, that all but the brightest hundredth of a black
+// photograph stays under. A night scene has lights well above it.
+const blackLevel = 16
+
+// isBlack judges a photograph by the thumbnail its camera embedded.
+func isBlack(thumb []byte) bool {
+	img, err := jpeg.Decode(bytes.NewReader(thumb))
+	if err != nil {
+		return false
+	}
+	ycc, ok := img.(*image.YCbCr)
+	if !ok {
+		return false
+	}
+	// The thumbnail is 4:3 with the photograph between black bars, which are left out.
+	b := ycc.Bounds()
+	bar := b.Dy() / 8
+	var levels [256]int
+	var total int
+	for y := b.Min.Y + bar; y < b.Max.Y-bar; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			levels[ycc.Y[ycc.YOffset(x, y)]]++
+			total++
+		}
+	}
+	var dark int
+	for _, n := range levels[:blackLevel] {
+		dark += n
+	}
+	return total > 0 && dark*100 >= total*99
 }
 
 // readJPEGTags reads the EXIF fields the pipeline acts on from the head of a JPEG file.
@@ -151,7 +196,25 @@ func parseTIFF(t []byte, tags *jpegTags) {
 		s, _, _ := strings.Cut(string(t[at:at+n]), "\x00")
 		return strings.TrimSpace(s)
 	}
-	walk(int(order.Uint32(t[4:])), func(tag uint16, value int) {
+	first := int(order.Uint32(t[4:]))
+	// The directory after the first describes the embedded thumbnail.
+	if first+2 <= len(t) {
+		if next := first + 2 + int(order.Uint16(t[first:]))*12; next+4 <= len(t) {
+			var at, size int
+			walk(int(order.Uint32(t[next:])), func(tag uint16, value int) {
+				switch tag {
+				case tagThumbOffset:
+					at = int(order.Uint32(t[value:]))
+				case tagThumbLength:
+					size = int(order.Uint32(t[value:]))
+				}
+			})
+			if at > 0 && size > 0 && at+size <= len(t) {
+				tags.thumb = t[at : at+size]
+			}
+		}
+	}
+	walk(first, func(tag uint16, value int) {
 		switch tag {
 		case 0x0112:
 			tags.Orientation = int(order.Uint16(t[value:]))

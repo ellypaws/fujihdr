@@ -262,8 +262,8 @@ func (s *Server) changed() {
 	s.hub.broadcast(message{Type: "queue", Queue: &s.queue})
 }
 
-// enqueue adds photographs to the queue: the ones named, or every one that can be rendered.
-// Without export, photographs that already have a rendering are left out.
+// enqueue adds photographs to the queue: the ones named, or every one that can be rendered
+// and is not skipped. Without export, photographs that already have a rendering are left out.
 func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs    []string `json:"ids"`
@@ -285,7 +285,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		if !a.HasRAW || a.Problem != "" || (!req.Export && a.HDR != nil) {
 			continue
 		}
-		if req.IDs != nil && !slices.Contains(req.IDs, a.ID) {
+		if req.IDs == nil && a.Skip || req.IDs != nil && !slices.Contains(req.IDs, a.ID) {
 			continue
 		}
 		if j := queued[a.ID]; j != nil {

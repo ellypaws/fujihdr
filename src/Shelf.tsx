@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { CSSProperties, RefObject, TargetedFocusEvent, TargetedMouseEvent } from "preact";
 import { signal } from "@preact/signals";
 import { Check, Layers } from "lucide-preact";
-import { albumsOf, canRender, foldersOf, formatDay, inFolder, type Album } from "./albums.ts";
+import { albumsOf, foldersOf, formatDay, inFolder, wanted, type Album } from "./albums.ts";
 import { LinkButton, ThemeButton } from "./Controls.tsx";
 import { LibraryButton } from "./FolderBrowser.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
@@ -116,8 +116,12 @@ type Props = {
 export function Shelf({ all }: Props) {
   const folders = foldersOf(all);
   const folder = folders.includes(scope.value) ? scope.value : "";
-  const list = all.filter((a) => inFolder(a, folder));
-  const albums = albumsOf(list);
+  // Skipped photographs stay off the shelf. A day of nothing else keeps them, so it can still be opened.
+  const albums = albumsOf(all.filter((a) => inFolder(a, folder))).map((album) => {
+    const kept = album.photos.filter((a) => !a.skip);
+    return kept.length > 0 ? { ...album, photos: kept } : album;
+  });
+  const list = albums.flatMap((album) => album.photos);
   const shelfRef = useRef<HTMLElement>(null);
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
   const pressed = useRef(false);
@@ -141,13 +145,13 @@ export function Shelf({ all }: Props) {
     morph(from, "move", () => navigate(dayPath(album.day)), () => tile(album.photos[0]!.id));
 
   const pick = (at: number, range: boolean): void => {
-    if (!chosen || !albums[at]!.photos.some(canRender)) return;
+    if (!chosen || !albums[at]!.photos.some(wanted)) return;
     const next = new Set(chosen);
     const from = range && anchor.current !== null ? anchor.current : at;
     const adding = from !== at || !next.has(albums[at]!.day);
     for (let i = Math.min(from, at); i <= Math.max(from, at); i++) {
       const album = albums[i]!;
-      if (!album.photos.some(canRender)) continue;
+      if (!album.photos.some(wanted)) continue;
       if (adding) next.add(album.day);
       else next.delete(album.day);
     }
@@ -162,7 +166,7 @@ export function Shelf({ all }: Props) {
 
   const send = (exporting: boolean): void => {
     if (!chosen) return;
-    const ids = albums.filter((a) => chosen.has(a.day)).flatMap((a) => a.photos.filter(canRender).map((p) => p.id));
+    const ids = albums.filter((a) => chosen.has(a.day)).flatMap((a) => a.photos.filter(wanted).map((p) => p.id));
     act(enqueue(ids, exporting));
     setChosen(null);
     queueOpen.value = true;
@@ -270,7 +274,7 @@ export function Shelf({ all }: Props) {
             <button
               type="button"
               class="text"
-              onClick={() => setChosen(new Set(albums.filter((a) => a.photos.some(canRender)).map((a) => a.day)))}
+              onClick={() => setChosen(new Set(albums.filter((a) => a.photos.some(wanted)).map((a) => a.day)))}
             >
               All
             </button>
@@ -306,7 +310,7 @@ export function Shelf({ all }: Props) {
               </select>
             )}
             <span class="spacer" />
-            {list.some(canRender) && (
+            {list.some(wanted) && (
               <button type="button" class="text" onClick={startPicking}>
                 Select
               </button>
@@ -340,7 +344,7 @@ export function Shelf({ all }: Props) {
                   const isFeatured = i === featureAt;
                   const [first, ...rest] = album.photos;
                   const count = album.photos.length;
-                  const pickable = album.photos.some(canRender);
+                  const pickable = album.photos.some(wanted);
                   return (
                     <div
                       key={album.day}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ArrowLeft, Download, Focus, LoaderCircle, TriangleAlert } from "lucide-preact";
+import { ArrowLeft, Download, EyeOff, Focus, LoaderCircle, TriangleAlert } from "lucide-preact";
 import { ShotBadges, ShotReadout } from "./Badges.tsx";
 import { LinkButton } from "./Controls.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
@@ -17,6 +17,7 @@ import {
   pinched,
   placeOf,
   renderAsset,
+  setSkip,
   settings,
 } from "./state.ts";
 import { hdrUrl, originalUrl, thumbUrl, type Asset, type Recipe } from "./types.ts";
@@ -159,6 +160,7 @@ export function Viewer({ asset, list }: Props) {
 
   const tags = [
     placeOf({ kind: "photo", asset })?.name,
+    asset.skip && "Skipped",
     !asset.hasRaw && "No RAW",
     hdr && !hdrScreen.value && "SDR screen",
   ].filter((t): t is string => typeof t === "string" && t !== "");
@@ -293,6 +295,19 @@ export function Viewer({ asset, list }: Props) {
                 <Focus />
               </button>
             )}
+            <button
+              type="button"
+              class="icon latch"
+              aria-label="Skip in batches"
+              aria-pressed={asset.skip}
+              onClick={() => {
+                setSkip(asset.id, !asset.skip).catch((err: unknown) =>
+                  setFailure(err instanceof ApiError ? err.message : "The server did not answer."),
+                );
+              }}
+            >
+              <EyeOff />
+            </button>
             <PlaceButton scope={{ kind: "photo", asset }} />
             {hdr && (
               <div class="seg" role="group" aria-label="Rendition">

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "preact/hooks";
-import { ArrowLeft, Check } from "lucide-preact";
-import { canRender, formatDay } from "./albums.ts";
+import { ArrowLeft, Check, EyeOff } from "lucide-preact";
+import { canRender, formatDay, wanted } from "./albums.ts";
 import { LinkButton, ThemeButton } from "./Controls.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
 import { PlaceButton } from "./Places.tsx";
@@ -54,7 +54,8 @@ export function Grid({ day, list, covered }: Props) {
     const adding = from !== at || !next.has(list[at]!.id);
     for (let i = Math.min(from, at); i <= Math.max(from, at); i++) {
       const a = list[i]!;
-      if (!canRender(a)) continue;
+      // A skipped photograph joins only when it is the one clicked.
+      if (!canRender(a) || (a.skip && i !== at)) continue;
       if (adding) next.add(a.id);
       else next.delete(a.id);
     }
@@ -84,7 +85,7 @@ export function Grid({ day, list, covered }: Props) {
             <button
               type="button"
               class="text"
-              onClick={() => (picked.value = new Set(list.filter(canRender).map((a) => a.id)))}
+              onClick={() => (picked.value = new Set(list.filter(wanted).map((a) => a.id)))}
             >
               All
             </button>
@@ -128,6 +129,7 @@ export function Grid({ day, list, covered }: Props) {
               <a
                 href={photoPath(a.id)}
                 data-id={a.id}
+                data-skip={a.skip || undefined}
                 role={chosen ? "checkbox" : undefined}
                 aria-checked={chosen ? chosen.has(a.id) : undefined}
                 aria-disabled={chosen && !canRender(a) ? true : undefined}
@@ -152,6 +154,11 @@ export function Grid({ day, list, covered }: Props) {
                   {chosen && canRender(a) && (
                     <span class="pick">
                       <Check />
+                    </span>
+                  )}
+                  {a.skip && (
+                    <span class="skipped" role="img" aria-label="Skipped">
+                      <EyeOff />
                     </span>
                   )}
                 </span>

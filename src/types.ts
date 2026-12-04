@@ -74,6 +74,10 @@ export type Asset = {
   day: string;
   hasRaw: boolean;
   shot: Shot;
+  /** True when the photograph was found to be black all over. */
+  black: boolean;
+  /** Leaves the photograph out of everything done to many at once. It starts as black. */
+  skip: boolean;
   recipe: Recipe;
   hdr: Rendering | null;
   problem?: string;

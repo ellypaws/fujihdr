@@ -67,6 +67,10 @@ func (s *Server) geotagsFile() string {
 	return filepath.Join(s.cfg.Data, "geotags.json")
 }
 
+func (s *Server) skipsFile() string {
+	return filepath.Join(s.cfg.Data, "skips.json")
+}
+
 // tagged saves the geotags and sends them to every browser. The caller holds s.mu.
 func (s *Server) tagged() {
 	saveJSON(s.geotagsFile(), s.geotags)
@@ -179,5 +183,35 @@ func (s *Server) tag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tagged()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// skip sets whether a photograph is left out of everything done to many at once. A black
+// photograph starts out skipped, and only a choice that differs from that start is saved.
+func (s *Server) skip(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Skip bool `json:"skip"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "malformed request")
+		return
+	}
+	s.mu.Lock()
+	a := s.byID[r.PathValue("id")]
+	if a == nil {
+		s.mu.Unlock()
+		fail(w, http.StatusNotFound, "no such photograph")
+		return
+	}
+	a.Skip = req.Skip
+	if req.Skip == a.Black {
+		delete(s.skips, a.ID)
+	} else {
+		s.skips[a.ID] = req.Skip
+	}
+	saveJSON(s.skipsFile(), s.skips)
+	body, _ := json.Marshal(a)
+	s.mu.Unlock()
+	s.hub.broadcast(message{Type: "asset.updated", Asset: body})
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -69,8 +69,10 @@ type Server struct {
 	// recipes holds every recipe that differs from the default one, by photograph.
 	recipes map[string]photo.Recipe
 	geotags geotags
-	view    view
-	queue   queue
+	// skips holds every photograph whose Skip differs from what was detected for it.
+	skips map[string]bool
+	view  view
+	queue queue
 	// working counts the queued photographs being worked on.
 	working  int
 	settings settings
@@ -84,7 +86,11 @@ type asset struct {
 	// Day is the day the photograph was taken on the camera's clock, as 2006-01-02.
 	Day string `json:"day"`
 	// Shot is how the camera was set, read once from the JPEG.
-	Shot   photo.Shot   `json:"shot"`
+	Shot photo.Shot `json:"shot"`
+	// Black is true when the photograph was found to be black all over.
+	Black bool `json:"black"`
+	// Skip leaves the photograph out of everything done to many at once. It starts as Black.
+	Skip   bool         `json:"skip"`
 	Recipe photo.Recipe `json:"recipe"`
 	// HDR is the rendered file for Recipe, nil until one exists.
 	HDR *rendering `json:"hdr"`
@@ -128,10 +134,14 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		hub:      new(hub{clients: map[*client]struct{}{}}),
 		byID:     map[string]*asset{},
 		recipes:  map[string]photo.Recipe{},
+		skips:    map[string]bool{},
 		view:     view{Mode: "hdr"},
 	})
 	if data, err := os.ReadFile(s.recipesFile()); err == nil {
 		json.Unmarshal(data, &s.recipes)
+	}
+	if data, err := os.ReadFile(s.skipsFile()); err == nil {
+		json.Unmarshal(data, &s.skips)
 	}
 	if data, err := os.ReadFile(s.geotagsFile()); err == nil {
 		json.Unmarshal(data, &s.geotags)
@@ -218,10 +228,10 @@ func (s *Server) sync() {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			shot, taken, _ := photo.ReadShot(st.JPEG)
-			st.Shot = shot
-			if !taken.IsZero() {
-				st.Captured = taken
+			facts, _ := photo.ReadFacts(st.JPEG)
+			st.Shot, st.Black = facts.Shot, facts.Black
+			if !facts.Taken.IsZero() {
+				st.Captured = facts.Taken
 			}
 			st.Day = st.Captured.Format(time.DateOnly)
 			if st.HasRAW {
@@ -238,6 +248,12 @@ func (s *Server) sync() {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, st := range fresh {
+		st.Skip = st.Black
+		if chosen, ok := s.skips[st.ID]; ok {
+			st.Skip = chosen
+		}
+	}
 	s.assets, s.byID, s.libraryErr = next, byID, ""
 	if err != nil {
 		slog.Warn("scan library", "folder", root, "err", err)
@@ -263,6 +279,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/assets/{id}/original", s.original)
 	mux.HandleFunc("GET /api/v1/assets/{id}/hdr/{hash}", s.hdr)
 	mux.HandleFunc("POST /api/v1/assets/{id}/render", s.render)
+	mux.HandleFunc("PUT /api/v1/assets/{id}/skip", s.skip)
 	mux.HandleFunc("POST /api/v1/places", s.savePlace)
 	mux.HandleFunc("DELETE /api/v1/places/{id}", s.removePlace)
 	mux.HandleFunc("PUT /api/v1/geotags", s.tag)

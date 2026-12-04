@@ -261,6 +261,9 @@ export const retryJob = (id: string): Promise<void> => post(`/api/v1/queue/jobs/
 export const saveSettings = (next: Settings): Promise<void> => post("/api/v1/settings", next, "PUT");
 export const revealExports = (): Promise<void> => post("/api/v1/export/reveal");
 
+export const setSkip = (id: string, skip: boolean): Promise<void> =>
+  post(`/api/v1/assets/${id}/skip`, { skip }, "PUT");
+
 /** Adds a place, or with an id changes one. */
 export const savePlace = (place: Omit<Place, "id"> & { id?: string }): Promise<Place> =>
   request("/api/v1/places", {
