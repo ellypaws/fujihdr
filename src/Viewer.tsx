@@ -281,12 +281,18 @@ export function Viewer({ asset, list }: Props) {
                 </button>
               </div>
             )}
-            {latest && (
+            {(sdr || latest) && (
               <a
                 class="icon"
-                href={`${latest}?download`}
+                href={sdr ? `${originalUrl(asset)}?download` : `${latest}?download`}
                 download
-                aria-label={settings.value?.format === "jpeg" ? "Download as JPEG" : "Download as HEIF"}
+                aria-label={
+                  sdr
+                    ? "Download camera JPEG"
+                    : settings.value?.format === "jpeg"
+                      ? "Download as JPEG"
+                      : "Download as HEIF"
+                }
               >
                 <Download />
               </a>
