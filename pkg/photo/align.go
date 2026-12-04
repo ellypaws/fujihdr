@@ -343,27 +343,59 @@ func solve(a [5][5]float64, b [5]float64, n int) ([5]float64, bool) {
 
 var errAlignment = errors.New("the camera JPEG and RAW could not be aligned")
 
+// crops are the scales tried for the first estimate. The camera enlarges a crop of the frame
+// by up to a tenth when it merges several frames, and patches only match at a similar scale.
+var crops = [...]float64{0, -0.04, -0.08}
+
+// matchThrough matches patches of the JPEG's structure against the RAW resampled through
+// guess, which brings the two to the same scale, and returns the matches as offsets into the
+// RAW itself.
+func matchThrough(jpeg, rawLum plane, radius int, g lattice, half, search int, guess func(x, y float64) (float64, float64)) []match {
+	src := raster{W: rawLum.w, H: rawLum.h, C: 1, Pix: rawLum.pix}
+	seen := make([]float32, jpeg.w*jpeg.h)
+	rows(jpeg.h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := range jpeg.w {
+				qx, qy := guess(float64(x), float64(y))
+				seen[y*jpeg.w+x] = src.sample(qx, qy, 0)
+			}
+		}
+	})
+	ra := plane{structure(seen, jpeg.w, jpeg.h, radius), jpeg.w, jpeg.h}
+	ms := matchGrid(jpeg, ra, g, half, search, func(x, y float64) (float64, float64) { return x, y })
+	for i, m := range ms {
+		qx, qy := guess(m.x+m.dx, m.y+m.dy)
+		ms[i].dx, ms[i].dy = qx-m.x, qy-m.y
+	}
+	return ms
+}
+
 // register finds the warp from the JPEG block grid to the RAW block grid from their luminance.
 func register(jpegLum, rawLum plane) (warp, error) {
 	const coarse = 4
 	js, jw, jh := shrink(jpegLum.pix, jpegLum.w, jpegLum.h, coarse)
 	rs, rw, rh := shrink(rawLum.pix, rawLum.w, rawLum.h, coarse)
 	ja := plane{structure(js, jw, jh, 6), jw, jh}
-	ra := plane{structure(rs, rw, rh, 6), rw, rh}
+	cx, cy := float64(jw)/2, float64(jh)/2
 	shiftX, shiftY := float64(rw-jw)/2, float64(rh-jh)/2
-	ms := matchGrid(ja, ra, patchGrid(jw, jh, 10, 7, 20), 20, 10, func(x, y float64) (float64, float64) {
-		return x + shiftX, y + shiftY
-	})
+	var ms []match
+	for _, k := range crops {
+		found := matchThrough(ja, plane{rs, rw, rh}, 6, patchGrid(jw, jh, 10, 7, 20), 20, 10, func(x, y float64) (float64, float64) {
+			return x + shiftX + k*(x-cx), y + shiftY + k*(y-cy)
+		})
+		if len(found) > len(ms) {
+			ms = found
+		}
+	}
 	if len(ms) < 8 {
 		return warp{}, errAlignment
 	}
-	first := fitWarp(ms, float64(jw)/2, float64(jh)/2, math.Hypot(float64(jw), float64(jh))/2, 2)
+	first := fitWarp(ms, cx, cy, math.Hypot(float64(jw), float64(jh))/2, 2)
 
 	const half = 24
 	ja = plane{structure(jpegLum.pix, jpegLum.w, jpegLum.h, 10), jpegLum.w, jpegLum.h}
-	ra = plane{structure(rawLum.pix, rawLum.w, rawLum.h, 10), rawLum.w, rawLum.h}
 	fine := patchGrid(jpegLum.w, jpegLum.h, 24, 16, half)
-	ms = matchGrid(ja, ra, fine, half, 6, func(x, y float64) (float64, float64) {
+	ms = matchThrough(ja, rawLum, 10, fine, half, 6, func(x, y float64) (float64, float64) {
 		qx, qy := first.at(x/coarse, y/coarse)
 		return qx * coarse, qy * coarse
 	})
@@ -374,7 +406,7 @@ func register(jpegLum, rawLum plane) (warp, error) {
 	w.field = leftover(w, ms, fine)
 
 	// Patches between the lattice nodes had no part in the fit, so they measure it honestly.
-	check := matchGrid(ja, ra, patchGrid(jpegLum.w, jpegLum.h, 23, 15, half+20), half, 3, w.at)
+	check := matchThrough(ja, rawLum, 10, patchGrid(jpegLum.w, jpegLum.h, 23, 15, half+20), half, 3, w.at)
 	errs := make([]float64, 0, len(check))
 	for _, m := range check {
 		qx, qy := w.at(m.x, m.y)

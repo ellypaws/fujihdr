@@ -11,6 +11,8 @@
 //   decode --in J --boost B --out O   independent decode at a display headroom, linear RGB,
 //          [--shrink N]               averaged over NxN pixels
 //
+// bin and develop read the darkest frame of a file that holds several exposures.
+//
 // Float images are raw little-endian float32, interleaved, with dimensions in the JSON reply.
 // Every command prints one JSON object on stdout. Diagnostics go to stderr.
 
@@ -62,6 +64,85 @@ bool readFile(const std::string& path, std::vector<uint8_t>& out) {
   size_t got = fread(out.data(), 1, out.size(), f);
   fclose(f);
   return got == out.size();
+}
+
+uint32_t be32(const uint8_t* p) {
+  return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+bool readSpan(FILE* f, long long at, uint8_t* into, size_t size) {
+  return _fseeki64(f, at, SEEK_SET) == 0 && fread(into, 1, size, f) == size;
+}
+
+// darkestFrame reads the frame with the least exposure from a RAW file the camera's HDR drive
+// mode wrote, since that frame holds the most highlights. Such a file is one RAW file per
+// exposure end to end, the first complete and the others without a preview, and LibRaw only
+// reads the first. A later frame is returned behind the first one's header and preview, which
+// makes it a complete file. Any other file leaves out empty.
+bool darkestFrame(FILE* f, long long size, std::vector<uint8_t>& out) {
+  // The frame list follows the file header: the frame count, then for each frame its start,
+  // its length and a run of tags. Tag 0x2003 is the exposure against the first frame in stops.
+  const size_t list = 148, records = 192;
+  uint8_t head[1024];
+  if (size < (long long)sizeof head || !readSpan(f, 0, head, sizeof head)) return true;
+  if (memcmp(head + list, "FUJIFILMM-RAW", 13)) return true;
+  const uint32_t frames = be32(head + list + 24), tags = be32(head + list + 40) & 0xffff;
+  long long start = 0, length = 0;
+  double least = 0;
+  size_t at = records;
+  for (uint32_t n = 0; n < frames; n++) {
+    if (at + 16 > sizeof head || be32(head + at) || be32(head + at + 8)) return true;
+    const long long frameStart = be32(head + at + 4), frameLength = be32(head + at + 12);
+    at += 16;
+    double stops = 0;
+    for (uint32_t t = 0; t < tags; t++) {
+      if (at + 4 > sizeof head) return true;
+      const uint32_t id = head[at] << 8 | head[at + 1], bytes = head[at + 2] << 8 | head[at + 3];
+      if (at + 4 + bytes > sizeof head) return true;
+      if (id == 0x2003 && bytes == 4) {
+        const int16_t num = (int16_t)(head[at + 4] << 8 | head[at + 5]);
+        const int16_t den = (int16_t)(head[at + 6] << 8 | head[at + 7]);
+        if (den) stops = (double)num / den;
+      }
+      at += 4 + bytes;
+    }
+    if (frameStart + frameLength > size || frameLength < 128) return true;
+    if (n == 0 || stops < least) {
+      least = stops;
+      start = frameStart;
+      length = frameLength;
+    }
+  }
+  if (!length) return true;
+  if (!start) {
+    out.resize((size_t)length);
+    return readSpan(f, 0, out.data(), out.size());
+  }
+  // Each frame's header names where its metadata and sensor data are: offset and length of
+  // the one, then of the other.
+  uint8_t own[128];
+  if (!readSpan(f, start, own, sizeof own)) return false;
+  const uint32_t lead = be32(head + 92), ownLead = be32(own + 92);
+  const bool alike = be32(head + 96) == be32(own + 96) && be32(head + 104) == be32(own + 104) &&
+                     be32(head + 100) - lead == be32(own + 100) - ownLead;
+  if (!alike || ownLead >= length) return true;
+  out.resize((size_t)lead + (size_t)(length - ownLead));
+  return readSpan(f, 0, out.data(), lead) &&
+         readSpan(f, start + ownLead, out.data() + lead, out.size() - lead);
+}
+
+bool readRaw(const std::string& path, std::vector<uint8_t>& out) {
+  FILE* f = _wfopen(widen(path).c_str(), L"rb");
+  if (!f) return false;
+  _fseeki64(f, 0, SEEK_END);
+  const long long size = _ftelli64(f);
+  bool ok = darkestFrame(f, size, out);
+  if (ok && out.empty()) {
+    out.resize((size_t)size);
+    ok = readSpan(f, 0, out.data(), out.size());
+  }
+  fclose(f);
+  return ok;
 }
 
 bool writeFile(const std::string& path, const void* data, size_t size) {
@@ -116,7 +197,7 @@ int capabilities() {
 
 int binRaw(const Args& a) {
   std::vector<uint8_t> file;
-  if (!readFile(need(a, "raf"), file)) return fail("cannot read raw file");
+  if (!readRaw(need(a, "raf"), file)) return fail("cannot read raw file");
   int n = (int)number(a, "bin", 3);
   if (n < 1 || n > 24) return fail("bin must be 1..24");
 
@@ -222,7 +303,7 @@ int binRaw(const Args& a) {
 
 int developRaw(const Args& a) {
   std::vector<uint8_t> file;
-  if (!readFile(need(a, "raf"), file)) return fail("cannot read raw file");
+  if (!readRaw(need(a, "raf"), file)) return fail("cannot read raw file");
 
   LibRaw raw;
   auto& P = raw.imgdata.params;

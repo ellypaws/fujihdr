@@ -80,12 +80,6 @@ type Fuji struct {
 	ExpoMidPointShift       float64 `json:"expoMidPointShift"`
 }
 
-// Bracketed reports whether the photo was shot in the HDR drive mode, which merges several
-// frames in the camera.
-func (f Fuji) Bracketed() bool {
-	return f.DynamicRangeSetting == 0xffff
-}
-
 // Bins is a RAW file averaged over Bin by Bin photosites across the sensor's active area.
 // Pix holds four values per block: white-balanced camera RGB where 1 is sensor saturation in
 // green, then the fraction of the block's photosites that were clipped.
@@ -118,7 +112,8 @@ type Bins struct {
 	Pix []float32 `json:"-"`
 }
 
-// Bin reads a RAW file. scratch is a directory the call may write temporary files into.
+// Bin reads a RAW file. Of the exposures the camera's HDR drive mode writes into one file, it
+// reads the darkest. scratch is a directory the call may write temporary files into.
 func (w Worker) Bin(ctx context.Context, raf, scratch string, n int) (*Bins, error) {
 	tmp := filepath.Join(scratch, "bins.f32")
 	defer os.Remove(tmp)

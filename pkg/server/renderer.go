@@ -217,7 +217,10 @@ func (rd *renderer) analysis(ctx context.Context, a library.Asset) (*photo.Analy
 		if rd.ctx.Err() != nil {
 			return nil, rd.ctx.Err()
 		}
-		rd.remember(analysed{key, an, err})
+		// A failure before anything was measured, such as an unreadable file, may not repeat.
+		if an != nil {
+			rd.remember(analysed{key, an, err})
+		}
 		return an, err
 	})
 }

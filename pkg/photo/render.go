@@ -96,10 +96,6 @@ type Analysis struct {
 // and transfer curve through the whole pipeline.
 var ErrColorSpace = errors.New("the camera JPEG is not sRGB, which is the only color space handled so far")
 
-// ErrBracketed means the camera built the JPEG from several frames, so it is not a rendering of
-// the one frame the RAW decoder reads.
-var ErrBracketed = errors.New("the camera merged this photo from several frames in its HDR drive mode")
-
 // Analyze reads a pair, registers the RAW against the JPEG and measures the camera's tone curve.
 func Analyze(ctx context.Context, w worker.Worker, raf, jpegPath, scratch string) (*Analysis, error) {
 	tags, err := readJPEGTags(jpegPath)
@@ -112,9 +108,6 @@ func Analyze(ctx context.Context, w worker.Worker, raf, jpegPath, scratch string
 	bins, err := w.Bin(ctx, raf, scratch, blockSize)
 	if err != nil {
 		return nil, err
-	}
-	if bins.Fuji.Bracketed() {
-		return nil, ErrBracketed
 	}
 	s, err := loadSDR(jpegPath, blockSize)
 	if err != nil {
