@@ -466,18 +466,33 @@ func (s *Server) original(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	if r.URL.Query().Has("download") {
-		s.mu.Lock()
-		pattern := s.settings.Pattern
-		s.mu.Unlock()
-		// The camera's own file, unchanged, under the name a download of its rendering takes.
-		name := path.Base(fileName(pattern, a)) + ".JPG"
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-		w.Header().Set("Cache-Control", "no-store")
-	} else {
+	if !r.URL.Query().Has("download") {
 		w.Header().Set("Cache-Control", "private, max-age=3600")
+		http.ServeFile(w, r, a.JPEG)
+		return
 	}
-	http.ServeFile(w, r, a.JPEG)
+	s.mu.Lock()
+	pattern, at := s.settings.Pattern, s.geotags.of(a)
+	s.mu.Unlock()
+	// The camera's own pixels, under the name a download of its rendering takes. Only a place
+	// is added.
+	name := path.Base(fileName(pattern, a)) + ".JPG"
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	// The same address gives another file once the place changes.
+	w.Header().Set("Cache-Control", "no-store")
+	if at == nil {
+		http.ServeFile(w, r, a.JPEG)
+		return
+	}
+	data, err := os.ReadFile(a.JPEG)
+	if err == nil {
+		err = photo.Geotag(data, at.Lat, at.Lon)
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
 
 func (s *Server) hdr(w http.ResponseWriter, r *http.Request) {
