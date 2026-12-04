@@ -98,12 +98,21 @@ for (const source of SOURCES) {
   if (head !== source.commit) throw new Error(`${dir} is at ${head}, expected ${source.commit}`);
 }
 
-// libultrahdr carries the libheif change that writes a gain map beside the base image.
+// libultrahdr carries the libheif change that writes a gain map beside the base image. The
+// second patch makes the files readable outside libheif. Kvazaar's parameter sets are listed
+// once, since Windows rejects the second listing. Each stream names the HEVC level its size
+// needs. A gain map over a tiled image records that image's size.
 const heifSource = join(toolchain, "src", "libheif");
-const gainMapPatch = join(toolchain, "src", "libultrahdr", "cmake", "patches", "libheif_pr1503.patch");
-if (spawnSync("git", ["apply", "--reverse", "--check", gainMapPatch], { cwd: heifSource }).status !== 0) {
-  run("git", ["apply", gainMapPatch], heifSource);
-}
+const heifPatches = [
+  join(toolchain, "src", "libultrahdr", "cmake", "patches", "libheif_pr1503.patch"),
+  join(root, "native", "patches", "libheif.patch"),
+];
+// The second patch changes lines the first one adds, so the first only reads as applied while
+// the second is not. The last patch found in place therefore stands for those before it.
+const applied = heifPatches.findLastIndex(
+  (patch) => spawnSync("git", ["apply", "--reverse", "--check", patch], { cwd: heifSource }).status === 0,
+);
+for (const patch of heifPatches.slice(applied + 1)) run("git", ["apply", patch], heifSource);
 
 mkdirSync(join(toolchain, "bin"), { recursive: true });
 writeFileSync(join(toolchain, "bin", "zig-ar.cmd"), '@"%ZIG_EXE%" ar %*\r\n');

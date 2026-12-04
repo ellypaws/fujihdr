@@ -1,0 +1,62 @@
+diff --git a/libheif/api/libheif/heif.cc b/libheif/api/libheif/heif.cc
+index 01c5eea..3d3e344 100644
+--- a/libheif/api/libheif/heif.cc
++++ b/libheif/api/libheif/heif.cc
+@@ -3595,8 +3595,8 @@ struct heif_error heif_context_encode_gain_map_image(
+ 
+   // --- write ISPE property for tmap item
+   std::shared_ptr<Box_ispe> ispe = std::make_shared<Box_ispe>();
+-  ispe->set_size(base_image_handle->image->get_ispe_width(),
+-                 base_image_handle->image->get_ispe_height());
++  ispe->set_size(base_image_handle->image->get_width(),
++                 base_image_handle->image->get_height());
+ 
+   properties.push_back(ispe);
+ 
+diff --git a/libheif/plugins/encoder_kvazaar.cc b/libheif/plugins/encoder_kvazaar.cc
+index 6acb35b..d4b892a 100644
+--- a/libheif/plugins/encoder_kvazaar.cc
++++ b/libheif/plugins/encoder_kvazaar.cc
+@@ -584,6 +584,23 @@ static struct heif_error kvazaar_encode_image(void* encoder_raw, const struct he
+   config->width = encoded_width;
+   config->height = encoded_height;
+ 
++  // Kvazaar writes level 6.2 unless told otherwise. A reader sizes its decoder by the level,
++  // so the stream names the lowest one that holds the picture.
++  {
++    static const struct { uint64_t samples; const char* name; } levels[] = {
++        {36864, "1"}, {122880, "2"}, {245760, "2.1"}, {552960, "3"}, {983040, "3.1"},
++        {2228224, "4"}, {8912896, "5"}, {35651584, "6"}};
++    const uint64_t w = encoded_width, h = encoded_height;
++    const char* level = "6.2";
++    for (const auto& l : levels) {
++      if (w * h <= l.samples && w * w <= 8 * l.samples && h * h <= 8 * l.samples) {
++        level = l.name;
++        break;
++      }
++    }
++    api->config_parse(config, "force-level", level);
++  }
++
+   // Note: it is ok to cast away the const, as the image content is not changed.
+   // However, we have to guarantee that there are no plane pointers or stride values kept over calling the svt_encode_image() function.
+   /*
+@@ -648,18 +665,6 @@ static struct heif_error kvazaar_encode_image(void* encoder_raw, const struct he
+ 
+   uint32_t data_len;
+   int success;
+-  success = api->encoder_headers(kvzencoder, &data, &data_len);
+-  if (!success) {
+-    return heif_error{
+-        heif_error_Encoder_plugin_error,
+-        heif_suberror_Encoder_encoding,
+-        kError_unspecified_error
+-    };
+-  }
+-
+-  append_chunk_data(data, encoder->output_data);
+-  free_data(&data);
+-
+   success = api->encoder_encode(kvzencoder,
+                                 pic,
+                                 &data, &data_len,

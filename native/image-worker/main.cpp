@@ -30,6 +30,8 @@
 
 #include <jpeglib.h>
 #include <libheif/heif.h>
+#include <libheif/heif_items.h>
+#include <libheif/heif_properties.h>
 #include <libraw/libraw.h>
 #include "ultrahdr/gainmapmetadata.h"
 #include "ultrahdr/icc.h"
@@ -583,6 +585,55 @@ heif_image* heifImage(const std::vector<Plane>& planes) {
   return img;
 }
 
+// A HEIC stores its picture in tiles of this size, as phones do, so that no reader has to
+// decode a whole photograph in one piece.
+const int kTileSide = 512;
+// kThumbSide is the long side of the small copy that file lists show without reading the tiles.
+const int kThumbSide = 480;
+
+// tile cuts one grid tile out of an image's planes. Past the image's edge it repeats the last
+// row and column, and the grid crops those away again.
+std::vector<Plane> tile(const std::vector<Plane>& planes, int tx, int ty) {
+  std::vector<Plane> out(planes.size());
+  for (size_t c = 0; c < planes.size(); c++) {
+    const Plane& in = planes[c];
+    const int side = c == 0 ? kTileSide : kTileSide / 2;
+    const int x0 = tx * side, kept = std::min(in.w - x0, side);
+    Plane& p = out[c];
+    p.w = p.h = side;
+    p.px.resize((size_t)side * side);
+    for (int y = 0; y < side; y++) {
+      const uint8_t* row = in.px.data() + (size_t)std::min(ty * side + y, in.h - 1) * in.w;
+      uint8_t* dst = p.px.data() + (size_t)y * side;
+      memcpy(dst, row + x0, kept);
+      memset(dst + kept, row[in.w - 1], side - kept);
+    }
+  }
+  return out;
+}
+
+// shrink averages a plane down to w by h.
+Plane shrink(const Plane& in, int w, int h) {
+  Plane out;
+  out.w = w;
+  out.h = h;
+  out.px.resize((size_t)w * h);
+  for (int y = 0; y < h; y++) {
+    const int y0 = (int)((int64_t)y * in.h / h), y1 = std::max((int)((int64_t)(y + 1) * in.h / h), y0 + 1);
+    for (int x = 0; x < w; x++) {
+      const int x0 = (int)((int64_t)x * in.w / w), x1 = std::max((int)((int64_t)(x + 1) * in.w / w), x0 + 1);
+      uint32_t sum = 0;
+      for (int sy = y0; sy < y1; sy++) {
+        const uint8_t* row = in.px.data() + (size_t)sy * in.w;
+        for (int sx = x0; sx < x1; sx++) sum += row[sx];
+      }
+      const uint32_t count = (uint32_t)(y1 - y0) * (uint32_t)(x1 - x0);
+      out.px[(size_t)y * w + x] = (uint8_t)((sum + count / 2) / count);
+    }
+  }
+  return out;
+}
+
 heif_error collect(heif_context*, const void* data, size_t size, void* userdata) {
   auto* out = (std::vector<uint8_t>*)userdata;
   out->insert(out->end(), (const uint8_t*)data, (const uint8_t*)data + size);
@@ -590,8 +641,9 @@ heif_error collect(heif_context*, const void* data, size_t size, void* userdata)
 }
 
 // heifFromJpeg rewrites a gain-map JPEG as a gain-map HEIC: the same base rendition, gain map
-// and ISO 21496-1 metadata, with HEVC in place of JPEG compression. The pixels are stored
-// upright, because readers differ on whether a gain map follows its base image's rotation.
+// and ISO 21496-1 metadata, with HEVC in place of JPEG compression. The base rendition is a
+// grid of tiles with a thumbnail, as in a phone's HEIC. The pixels are stored upright, because
+// readers differ on whether a gain map follows its base image's rotation.
 int heifFromJpeg(const Args& a) {
   std::vector<uint8_t> file;
   if (!readFile(need(a, "in"), file)) return fail("cannot read input");
@@ -639,21 +691,27 @@ int heifFromJpeg(const Args& a) {
   std::vector<uint8_t> iso;
   rc = check(ultrahdr::uhdr_gainmap_metadata_frac::gainmapMetadataFloatToFraction(&ext, &frac), "metadata");
   if (!rc) rc = check(ultrahdr::uhdr_gainmap_metadata_frac::encodeGainmapMetadata(&frac, iso), "metadata");
+  const float headroom = meta->max_content_boost[0];
   uhdr_release_decoder(dec);
   if (rc) return rc;
 
+  const int width = base[0].w, height = base[0].h;
   heif_context* ctx = heif_context_alloc();
   heif_encoder* encoder = nullptr;
   heif_encoding_options* options = heif_encoding_options_alloc();
   heif_color_profile_nclx* nclx = heif_nclx_color_profile_alloc();
-  heif_image* baseImage = heifImage(base);
   heif_image* gainImage = heifImage(gain);
   heif_image_handle* baseHandle = nullptr;
+  heif_image_handle* thumbHandle = nullptr;
+  heif_image_handle* gainHandle = nullptr;
   std::vector<uint8_t> out;
-  if (!ctx || !options || !nclx || !baseImage || !gainImage) rc = fail("out of memory");
+  if (!ctx || !options || !nclx || !gainImage) rc = fail("out of memory");
 
   if (!rc) rc = heifCheck(heif_context_get_encoder_for_format(ctx, heif_compression_HEVC, &encoder), "encoder");
   if (!rc) rc = heifCheck(heif_encoder_set_lossy_quality(encoder, quality), "quality");
+  std::shared_ptr<ultrahdr::DataStruct> icc;
+  const uint8_t* profile = nullptr;
+  size_t profileSize = 0;
   if (!rc) {
     // JPEG stores full-range BT.601 YCbCr, and the planes go into HEVC unconverted.
     nclx->color_primaries = heif_color_primaries_ITU_R_BT_709_5;
@@ -662,18 +720,52 @@ int heifFromJpeg(const Args& a) {
     nclx->full_range_flag = 1;
     options->save_two_colr_boxes_when_ICC_and_nclx_available = 1;
     options->output_nclx_profile = nclx;
-    std::shared_ptr<ultrahdr::DataStruct> icc =
-        ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB, UHDR_CG_BT_709);
-    rc = heifCheck(heif_image_set_raw_color_profile(baseImage, "prof",
-                                                    (uint8_t*)icc->getData() + ultrahdr::kICCIdentifierSize,
-                                                    icc->getLength() - ultrahdr::kICCIdentifierSize),
-                   "profile");
+    icc = ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB, UHDR_CG_BT_709);
+    profile = (uint8_t*)icc->getData() + ultrahdr::kICCIdentifierSize;
+    profileSize = icc->getLength() - ultrahdr::kICCIdentifierSize;
   }
-  if (!rc) rc = heifCheck(heif_image_set_nclx_color_profile(baseImage, nclx), "base colour");
-  if (!rc) rc = heifCheck(heif_context_encode_image(ctx, baseImage, encoder, options, &baseHandle), "encode base");
+  // encode adds one picture of the base rendition, a tile or the thumbnail, with its colour.
+  auto encode = [&](const std::vector<Plane>& planes, int tx, int ty) {
+    heif_image* img = heifImage(planes);
+    if (!img) return fail("out of memory");
+    int err = heifCheck(heif_image_set_raw_color_profile(img, "prof", profile, profileSize), "profile");
+    if (!err) err = heifCheck(heif_image_set_nclx_color_profile(img, nclx), "base colour");
+    if (!err && tx < 0) err = heifCheck(heif_context_encode_image(ctx, img, encoder, options, &thumbHandle), "encode thumbnail");
+    if (!err && tx >= 0) err = heifCheck(heif_context_add_image_tile(ctx, baseHandle, tx, ty, img, encoder), "encode tile");
+    heif_image_release(img);
+    return err;
+  };
+  const int columns = (width + kTileSide - 1) / kTileSide, rows = (height + kTileSide - 1) / kTileSide;
+  if (!rc) rc = heifCheck(heif_context_add_grid_image(ctx, width, height, columns, rows, options, &baseHandle), "grid");
+  for (int ty = 0; !rc && ty < rows; ty++) {
+    for (int tx = 0; !rc && tx < columns; tx++) rc = encode(tile(base, tx, ty), tx, ty);
+  }
+  const heif_item_id baseId = rc ? 0 : heif_image_handle_get_item_id(baseHandle);
+  if (!rc) {
+    // The grid says the same about its colour as its tiles do.
+    std::vector<uint8_t> prof = {'p', 'r', 'o', 'f'};
+    prof.insert(prof.end(), profile, profile + profileSize);
+    const uint8_t described[] = {'n', 'c', 'l', 'x', 0, (uint8_t)nclx->color_primaries, 0,
+                                 (uint8_t)nclx->transfer_characteristics, 0, (uint8_t)nclx->matrix_coefficients, 0x80};
+    const uint32_t colr = heif_fourcc('c', 'o', 'l', 'r');
+    rc = heifCheck(heif_item_add_raw_property(ctx, baseId, colr, nullptr, prof.data(), prof.size(), 0, nullptr), "grid profile");
+    if (!rc) rc = heifCheck(heif_item_add_raw_property(ctx, baseId, colr, nullptr, described, sizeof described, 0, nullptr), "grid colour");
+  }
   if (!rc && !exif.empty()) {
     rc = heifCheck(heif_context_add_exif_metadata(ctx, baseHandle, exif.data(), (int)exif.size()), "exif");
   }
+  const double scale = (double)kThumbSide / std::max(width, height);
+  if (!rc && scale < 1) {
+    const int w = std::max((int)lround(width * scale) & ~1, 2), h = std::max((int)lround(height * scale) & ~1, 2);
+    rc = encode({shrink(base[0], w, h), shrink(base[1], w / 2, h / 2), shrink(base[2], w / 2, h / 2)}, -1, -1);
+    // libheif's own call for this writes the link backwards.
+    if (!rc) {
+      rc = heifCheck(heif_context_add_item_reference(ctx, heif_fourcc('t', 'h', 'm', 'b'),
+                                                     heif_image_handle_get_item_id(thumbHandle), baseId),
+                     "thumbnail");
+    }
+  }
+  if (!rc) rc = heifCheck(heif_context_set_primary_image(ctx, baseHandle), "primary image");
   if (!rc) {
     // A gain map is numbers, not colour, so its primaries and transfer stay unspecified.
     nclx->color_primaries = heif_color_primaries_unspecified;
@@ -690,19 +782,43 @@ int heifFromJpeg(const Args& a) {
     hdr->matrix_coefficients = heif_matrix_coefficients_ITU_R_BT_601_6;
     hdr->full_range_flag = 1;
     rc = heifCheck(heif_context_encode_gain_map_image(ctx, baseHandle, encoder, gainImage, options, iso.data(),
-                                                      (int)iso.size(), hdr, nullptr),
+                                                      (int)iso.size(), hdr, &gainHandle),
                    "encode gain map");
     heif_nclx_color_profile_free(hdr);
+  }
+  if (!rc) {
+    // Apple's readers from before the ISO gain map look for the map as an auxiliary image of
+    // this type, with the headroom beside it. They apply it by their own curve, which comes
+    // close to the ISO one.
+    const heif_item_id gainId = heif_image_handle_get_item_id(gainHandle);
+    static const char kind[] = "urn:com:apple:photo:2020:aux:hdrgainmap";
+    std::vector<uint8_t> aux(4, 0);
+    aux.insert(aux.end(), kind, kind + sizeof kind);
+    char xmp[512];
+    const int xmpSize = snprintf(xmp, sizeof xmp,
+                                 "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
+                                 "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+                                 "<rdf:Description rdf:about=\"\" xmlns:HDRGainMap=\"http://ns.apple.com/HDRGainMap/1.0/\">"
+                                 "<HDRGainMap:HDRGainMapVersion>131072</HDRGainMap:HDRGainMapVersion>"
+                                 "<HDRGainMap:HDRGainMapHeadroom>%.6f</HDRGainMap:HDRGainMapHeadroom>"
+                                 "</rdf:Description></rdf:RDF></x:xmpmeta>",
+                                 headroom);
+    rc = heifCheck(heif_item_add_raw_property(ctx, gainId, heif_fourcc('a', 'u', 'x', 'C'), nullptr, aux.data(),
+                                              aux.size(), 1, nullptr),
+                   "gain map type");
+    if (!rc) rc = heifCheck(heif_context_add_item_reference(ctx, heif_fourcc('a', 'u', 'x', 'l'), gainId, baseId), "gain map link");
+    if (!rc) rc = heifCheck(heif_context_add_XMP_metadata(ctx, gainHandle, xmp, xmpSize), "gain map headroom");
   }
   if (!rc) {
     heif_writer writer{1, collect};
     rc = heifCheck(heif_context_write(ctx, &writer, &out), "write");
   }
   if (!rc && !writeFile(need(a, "out"), out.data(), out.size())) rc = fail("cannot write output");
-  if (!rc) printf("{\"bytes\":%zu,\"width\":%d,\"height\":%d}\n", out.size(), base[0].w, base[0].h);
+  if (!rc) printf("{\"bytes\":%zu,\"width\":%d,\"height\":%d}\n", out.size(), width, height);
 
+  if (gainHandle) heif_image_handle_release(gainHandle);
+  if (thumbHandle) heif_image_handle_release(thumbHandle);
   if (baseHandle) heif_image_handle_release(baseHandle);
-  if (baseImage) heif_image_release(baseImage);
   if (gainImage) heif_image_release(gainImage);
   if (nclx) heif_nclx_color_profile_free(nclx);
   if (options) heif_encoding_options_free(options);
