@@ -369,9 +369,14 @@ func (rd *renderer) make(a library.Asset, recipe photo.Recipe, hash string, veri
 }
 
 // heic returns a rendering as a gain-map HEIC, converting it on first use. The JPEG stays the
-// form browsers are shown.
-func (rd *renderer) heic(ctx context.Context, id, hash string) (string, error) {
-	out := filepath.Join(rd.dir, id, hash+".heic")
+// form browsers are shown. With a place, the HEIC records it, and takes the room of the one
+// made for the place before.
+func (rd *renderer) heic(ctx context.Context, id, hash string, at *place) (string, error) {
+	name := hash
+	if at != nil {
+		name += "." + at.key()
+	}
+	out := filepath.Join(rd.dir, id, name+".heic")
 	if _, err := os.Stat(out); err == nil {
 		return out, nil
 	}
@@ -381,12 +386,31 @@ func (rd *renderer) heic(ctx context.Context, id, hash string) (string, error) {
 			return "", rd.ctx.Err()
 		}
 		defer release()
-		partial := out + ".partial"
-		if err := rd.worker.HEIC(rd.ctx, rd.file(id, hash), partial, heicQuality); err != nil {
+		in, partial := rd.file(id, hash), out+".partial"
+		if at != nil {
+			// The converter carries the JPEG's EXIF over, so the place goes into a copy of that.
+			tagged := filepath.Join(rd.scratch, id+"."+name+".jpg")
+			defer os.Remove(tagged)
+			if err := copyFile(in, tagged, at); err != nil {
+				return "", err
+			}
+			in = tagged
+		}
+		if err := rd.worker.HEIC(rd.ctx, in, partial, heicQuality); err != nil {
 			os.Remove(partial)
 			return "", err
 		}
-		return out, os.Rename(partial, out)
+		if err := os.Rename(partial, out); err != nil {
+			return "", err
+		}
+		others, _ := filepath.Glob(filepath.Join(rd.dir, id, hash+".*.heic"))
+		for _, other := range others {
+			// One a device is still downloading stays until the next place change.
+			if other != out {
+				os.Remove(other)
+			}
+		}
+		return out, nil
 	})
 }
 
@@ -416,7 +440,10 @@ func (rd *renderer) prune(id, keep string) {
 		// A file a device is still downloading stays until a later prune.
 		if os.Remove(rd.file(id, o.hash)) == nil {
 			os.Remove(rd.sidecar(id, o.hash))
-			os.Remove(filepath.Join(dir, o.hash+".heic"))
+			heics, _ := filepath.Glob(filepath.Join(dir, o.hash+"*.heic"))
+			for _, heic := range heics {
+				os.Remove(heic)
+			}
 		}
 	}
 }

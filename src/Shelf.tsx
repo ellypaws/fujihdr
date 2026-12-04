@@ -9,11 +9,23 @@ import { LinkButton, ThemeButton } from "./Controls.tsx";
 import { LibraryButton } from "./FolderBrowser.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
 import { Pile } from "./Pile.tsx";
+import { PlaceButton } from "./Places.tsx";
 import { act, QueueButton } from "./Queue.tsx";
 import Counter from "./components/Counter/Counter.tsx";
 import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
 import { useDragScroll } from "./dragScroll.ts";
-import { dayPath, desktop, enqueue, landscape, lastDay, libraryError, navigate, queueOpen, scope } from "./state.ts";
+import {
+  dayPath,
+  desktop,
+  enqueue,
+  landscape,
+  lastDay,
+  libraryError,
+  modalOpen,
+  navigate,
+  queueOpen,
+  scope,
+} from "./state.ts";
 import { morph, tile } from "./transition.ts";
 import { thumbUrl, type Asset } from "./types.ts";
 
@@ -164,7 +176,7 @@ export function Shelf({ all }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || modalOpen()) return;
       if (chosen) {
         if (e.key === "Escape") setChosen(null);
         return;
@@ -300,6 +312,7 @@ export function Shelf({ all }: Props) {
               </button>
             )}
             <QueueButton />
+            <PlaceButton scope={{ kind: "default" }} />
             {desktop.value && <LibraryButton />}
             {desktop.value && <PhoneButton />}
             <LinkButton />

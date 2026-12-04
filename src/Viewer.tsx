@@ -3,6 +3,7 @@ import { ArrowLeft, Download, Focus, LoaderCircle, TriangleAlert } from "lucide-
 import { ShotBadges, ShotReadout } from "./Badges.tsx";
 import { LinkButton } from "./Controls.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
+import { PlaceButton } from "./Places.tsx";
 import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
 import { usePanZoom } from "./panzoom.ts";
 import {
@@ -10,9 +11,11 @@ import {
   controlsShown,
   desktop,
   hdrScreen,
+  modalOpen,
   mode,
   open,
   pinched,
+  placeOf,
   renderAsset,
   settings,
 } from "./state.ts";
@@ -120,7 +123,7 @@ export function Viewer({ asset, list }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.target instanceof HTMLInputElement) return;
+      if (e.target instanceof HTMLInputElement || modalOpen()) return;
       const actions: Record<string, () => void> = {
         ArrowRight: () => turn(1),
         ArrowLeft: () => turn(-1),
@@ -155,6 +158,7 @@ export function Viewer({ asset, list }: Props) {
   };
 
   const tags = [
+    placeOf({ kind: "photo", asset })?.name,
     !asset.hasRaw && "No RAW",
     hdr && !hdrScreen.value && "SDR screen",
   ].filter((t): t is string => typeof t === "string" && t !== "");
@@ -289,6 +293,7 @@ export function Viewer({ asset, list }: Props) {
                 <Focus />
               </button>
             )}
+            <PlaceButton scope={{ kind: "photo", asset }} />
             {hdr && (
               <div class="seg" role="group" aria-label="Rendition">
                 <button type="button" aria-pressed={!sdr} onClick={() => (mode.value = "hdr")}>

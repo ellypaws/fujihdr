@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -67,6 +68,7 @@ type Server struct {
 	libraryErr string
 	// recipes holds every recipe that differs from the default one, by photograph.
 	recipes map[string]photo.Recipe
+	geotags geotags
 	view    view
 	queue   queue
 	// working counts the queued photographs being worked on.
@@ -130,6 +132,17 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	})
 	if data, err := os.ReadFile(s.recipesFile()); err == nil {
 		json.Unmarshal(data, &s.recipes)
+	}
+	if data, err := os.ReadFile(s.geotagsFile()); err == nil {
+		json.Unmarshal(data, &s.geotags)
+	}
+	// Empty ones reach the browser as a list and as objects.
+	s.geotags.Places = append([]place{}, s.geotags.Places...)
+	if s.geotags.Days == nil {
+		s.geotags.Days = map[string]string{}
+	}
+	if s.geotags.Photos == nil {
+		s.geotags.Photos = map[string]string{}
 	}
 	s.restore()
 	s.sync()
@@ -250,6 +263,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/assets/{id}/original", s.original)
 	mux.HandleFunc("GET /api/v1/assets/{id}/hdr/{hash}", s.hdr)
 	mux.HandleFunc("POST /api/v1/assets/{id}/render", s.render)
+	mux.HandleFunc("POST /api/v1/places", s.savePlace)
+	mux.HandleFunc("DELETE /api/v1/places/{id}", s.removePlace)
+	mux.HandleFunc("PUT /api/v1/geotags", s.tag)
 	mux.HandleFunc("POST /api/v1/queue", s.enqueue)
 	mux.HandleFunc("DELETE /api/v1/queue", s.clear)
 	mux.HandleFunc("POST /api/v1/queue/pause", s.pause(true))
@@ -381,7 +397,8 @@ type snapshot struct {
 	// MaxConcurrency is the most photographs the queue can work on at once.
 	MaxConcurrency int `json:"maxConcurrency"`
 	// LibraryError says why the library folder could not be read.
-	LibraryError string `json:"libraryError,omitempty"`
+	LibraryError string  `json:"libraryError,omitempty"`
+	Geotags      geotags `json:"geotags"`
 }
 
 func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
@@ -389,6 +406,7 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 	body, err := json.Marshal(snapshot{
 		Assets: s.assets, View: s.view, Queue: s.queue, Desktop: isDesktop(r),
 		Settings: s.settings, MaxConcurrency: s.renderer.widest(), LibraryError: s.libraryErr,
+		Geotags: s.geotags,
 	})
 	s.mu.Unlock()
 	if err != nil {
@@ -460,11 +478,15 @@ func (s *Server) hdr(w http.ResponseWriter, r *http.Request) {
 	kind, ext := "image/jpeg", ".JPG"
 	if r.URL.Query().Has("download") {
 		s.mu.Lock()
-		chosen := s.settings
+		chosen, at := s.settings, s.geotags.of(a)
 		s.mu.Unlock()
+		// A download has no folders, so it takes the last part of the name.
+		name := path.Base(fileName(chosen.Pattern, a))
+		// The same address gives another file once the format or the place changes.
+		w.Header().Set("Cache-Control", "no-store")
 		if chosen.Format == "heic" {
 			var err error
-			if file, err = s.renderer.heic(r.Context(), a.ID, hash); err != nil {
+			if file, err = s.renderer.heic(r.Context(), a.ID, hash, at); err != nil {
 				if r.Context().Err() == nil {
 					fail(w, http.StatusInternalServerError, err.Error())
 				}
@@ -472,11 +494,20 @@ func (s *Server) hdr(w http.ResponseWriter, r *http.Request) {
 			}
 			kind, ext = "image/heic", ".HEIC"
 		}
-		// A download has no folders, so it takes the last part of the name.
-		name := path.Base(fileName(chosen.Pattern, a)) + ext
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-		// The same address gives another file once the format setting changes.
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ext}))
+		if at != nil && chosen.Format != "heic" {
+			data, err := os.ReadFile(file)
+			if err == nil {
+				err = photo.Geotag(data, at.Lat, at.Lon)
+			}
+			if err != nil {
+				fail(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			w.Header().Set("Content-Type", kind)
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+			return
+		}
 	} else {
 		// A rendering never changes under its hash.
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
@@ -605,13 +636,27 @@ func (s *Server) settle(a *asset, turn int, recipe photo.Recipe, out *rendering,
 	return body
 }
 
-// copyFile writes src to dst, which appears only once it is complete.
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
+// copyFile writes src to dst, which appears only once it is complete. With a place, src is a
+// JPEG and the copy records the place.
+func copyFile(src, dst string, at *place) error {
+	var in io.Reader
+	if at != nil {
+		data, err := os.ReadFile(src)
+		if err == nil {
+			err = photo.Geotag(data, at.Lat, at.Lon)
+		}
+		if err != nil {
+			return err
+		}
+		in = bytes.NewReader(data)
+	} else {
+		f, err := os.Open(src)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
 	}
-	defer in.Close()
 	partial := dst + ".partial"
 	out, err := os.Create(partial)
 	if err != nil {

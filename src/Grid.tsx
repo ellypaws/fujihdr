@@ -3,9 +3,10 @@ import { ArrowLeft, Check } from "lucide-preact";
 import { canRender, formatDay } from "./albums.ts";
 import { LinkButton, ThemeButton } from "./Controls.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
+import { PlaceButton } from "./Places.tsx";
 import { act, QueueButton } from "./Queue.tsx";
 import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
-import { desktop, enqueue, navigate, open, photoPath, picked, queueOpen } from "./state.ts";
+import { desktop, enqueue, modalOpen, navigate, open, photoPath, picked, queueOpen } from "./state.ts";
 import { cover, morph, stage } from "./transition.ts";
 import { thumbUrl, type Asset } from "./types.ts";
 
@@ -31,7 +32,7 @@ export function Grid({ day, list, covered }: Props) {
   useEffect(() => {
     if (covered) return;
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== "Escape" || e.target instanceof HTMLInputElement) return;
+      if (e.key !== "Escape" || e.target instanceof HTMLInputElement || modalOpen()) return;
       if (picking) picked.value = null;
       else leave();
     };
@@ -105,6 +106,7 @@ export function Grid({ day, list, covered }: Props) {
             <h1>{formatDay(day)}</h1>
             <span class="count total">{list.length === 1 ? "1 photograph" : `${list.length} photographs`}</span>
             <span class="spacer" />
+            <PlaceButton scope={{ kind: "day", day }} named />
             {list.some(canRender) && (
               <button type="button" class="text" onClick={() => (picked.value = new Set())}>
                 Select

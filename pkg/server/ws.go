@@ -13,8 +13,8 @@ import (
 // message is what travels over the WebSocket, in both directions.
 type message struct {
 	// Type is "asset.updated", "view.changed", "presence", "devices.changed", "queue",
-	// "queue.job", "settings" or "library.changed" from the server, and "view.set" from a
-	// browser.
+	// "queue.job", "settings", "geotags" or "library.changed" from the server, and "view.set"
+	// from a browser.
 	Type  string          `json:"type"`
 	Asset json.RawMessage `json:"asset,omitempty"`
 	View  *view           `json:"view,omitempty"`
@@ -25,6 +25,7 @@ type message struct {
 	Queue    *queue    `json:"queue,omitempty"`
 	Job      *job      `json:"job,omitempty"`
 	Settings *settings `json:"settings,omitempty"`
+	Geotags  *geotags  `json:"geotags,omitempty"`
 }
 
 // hub fans messages out to every open browser.

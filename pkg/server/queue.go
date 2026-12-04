@@ -196,7 +196,7 @@ func (s *Server) work(j *job) {
 		return
 	}
 	turn, recipe := a.asked, a.Recipe
-	export, chosen := j.Export, s.settings
+	export, chosen, at := j.Export, s.settings, s.geotags.of(a)
 	s.mu.Unlock()
 
 	out, err := s.renderer.render(s.ctx, a.Asset, recipe, false)
@@ -206,7 +206,7 @@ func (s *Server) work(j *job) {
 	s.settle(a, turn, recipe, out, err, false)
 	var file string
 	if err == nil && export {
-		file, err = s.export(a, out, chosen)
+		file, err = s.export(a, out, chosen, at)
 		if s.ctx.Err() != nil {
 			return
 		}
@@ -225,14 +225,10 @@ func (s *Server) work(j *job) {
 }
 
 // export writes a rendering into the export folder and returns the file's path under it.
-// Extensions are capitals, as on Apple's devices.
-func (s *Server) export(a *asset, out *rendering, chosen settings) (string, error) {
-	src, ext := s.renderer.file(a.ID, out.Hash), ".JPG"
+// Extensions are capitals, as on Apple's devices. With a place, the file records it.
+func (s *Server) export(a *asset, out *rendering, chosen settings, at *place) (string, error) {
+	ext := ".JPG"
 	if chosen.Format == "heic" {
-		var err error
-		if src, err = s.renderer.heic(s.ctx, a.ID, out.Hash); err != nil {
-			return "", err
-		}
 		ext = ".HEIC"
 	}
 	name := fileName(chosen.Pattern, a) + ext
@@ -240,7 +236,23 @@ func (s *Server) export(a *asset, out *rendering, chosen settings) (string, erro
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", err
 	}
-	return name, copyFile(src, dst)
+	if chosen.Format != "heic" {
+		return name, copyFile(s.renderer.file(a.ID, out.Hash), dst, at)
+	}
+	// The HEIC is made with the place in it, and moved so that the export is its only copy.
+	src, err := s.renderer.heic(s.ctx, a.ID, out.Hash, at)
+	if err != nil {
+		return "", err
+	}
+	if os.Rename(src, dst) == nil {
+		return name, nil
+	}
+	// A rename cannot cross drives, or move a file a device is downloading.
+	if err := copyFile(src, dst, nil); err != nil {
+		return "", err
+	}
+	os.Remove(src)
+	return name, nil
 }
 
 // changed saves the queue and sends all of it. The caller holds s.mu, as for every queue

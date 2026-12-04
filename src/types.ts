@@ -118,6 +118,25 @@ export type Settings = {
   library: string;
 };
 
+/** A spot on the map that photographs are tagged with. */
+export type Place = { id: string; name: string; lat: number; lon: number };
+
+/** Tags a day or a photograph with no location, whatever it would otherwise take. */
+export const NO_PLACE = "none";
+
+/** Where photographs were taken, as far as the user has said. Exports and downloads record it. */
+export type Geotags = {
+  places: Place[];
+  /** The place of every day that has none of its own, or "". */
+  default: string;
+  /** A place's id or NO_PLACE, by day and by photograph. A photograph without one takes its day's. */
+  days: Record<string, string>;
+  photos: Record<string, string>;
+};
+
+/** What a place is set for: every day without its own, one day, or one photograph. */
+export type PlaceScope = { kind: "default" } | { kind: "day"; day: string } | { kind: "photo"; asset: Asset };
+
 export type Snapshot = {
   assets: Asset[];
   view: View;
@@ -126,6 +145,7 @@ export type Snapshot = {
   settings: Settings;
   maxConcurrency: number;
   libraryError?: string;
+  geotags: Geotags;
 };
 
 export type FolderEntry = { name: string; path: string };
@@ -154,6 +174,7 @@ export type ServerMessage =
   | { type: "queue"; queue: Queue }
   | { type: "queue.job"; job: Job }
   | { type: "settings"; settings: Settings }
+  | { type: "geotags"; geotags: Geotags }
   | { type: "library.changed" };
 
 export const thumbUrl = (a: Asset): string => `/api/v1/assets/${a.id}/thumb`;

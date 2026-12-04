@@ -3,8 +3,11 @@ import type {
   Asset,
   Device,
   FolderListing,
+  Geotags,
   Mode,
   Pairing,
+  Place,
+  PlaceScope,
   Queue,
   Recipe,
   ServerMessage,
@@ -12,6 +15,7 @@ import type {
   Snapshot,
   View,
 } from "./types.ts";
+import { NO_PLACE } from "./types.ts";
 
 const read = (key: string): string | null => {
   try {
@@ -38,6 +42,9 @@ export const landscape = media("(orientation: landscape)");
 export const canHover = media("(hover: hover) and (pointer: fine)");
 /** True when this screen can show brightness above SDR white. */
 export const hdrScreen = media("(dynamic-range: high)");
+
+/** True while a dialog is open over the page, which then takes the keys. */
+export const modalOpen = (): boolean => document.querySelector("dialog[open]") !== null;
 
 /** True while the browser's own pinch zoom has the page scaled. */
 export const pinched = signal(false);
@@ -115,6 +122,31 @@ export const queue = signal<Queue>({ jobs: [], paused: false });
 /** Null until the server has sent them. */
 export const settings = signal<Settings | null>(null);
 export const maxConcurrency = signal(1);
+export const geotags = signal<Geotags>({ places: [], default: "", days: {}, photos: {} });
+
+/** The reference a scope holds itself: a place's id, NO_PLACE, or "" when it takes what is set above it. */
+export const ownPlace = (scope: PlaceScope): string => {
+  const g = geotags.value;
+  if (scope.kind === "default") return g.default;
+  return (scope.kind === "day" ? g.days[scope.day] : g.photos[scope.asset.id]) ?? "";
+};
+
+/** The place a scope ends up with, following what is set above it, or null for no location. */
+export const placeOf = (scope: PlaceScope): Place | null => {
+  const g = geotags.value;
+  const refs =
+    scope.kind === "photo"
+      ? [g.photos[scope.asset.id], g.days[scope.asset.day], g.default]
+      : scope.kind === "day"
+        ? [g.days[scope.day], g.default]
+        : [g.default];
+  for (const ref of refs) {
+    if (ref === NO_PLACE) return null;
+    const place = g.places.find((p) => p.id === ref);
+    if (place) return place;
+  }
+  return null;
+};
 export const queueOpen = signal(false);
 
 /** The photographs picked in the grid, or null when the grid is not in its picking mode. */
@@ -181,6 +213,7 @@ export const loadSnapshot = async (): Promise<void> => {
       queue.value = snap.queue;
       settings.value = snap.settings;
       maxConcurrency.value = snap.maxConcurrency;
+      geotags.value = snap.geotags;
       desktop.value = snap.desktop;
       if (unanswered > 0 || snap.view.rev < held.rev) return;
       held = snap.view;
@@ -227,6 +260,23 @@ export const skipJob = (id: string): Promise<void> => post(`/api/v1/queue/jobs/$
 export const retryJob = (id: string): Promise<void> => post(`/api/v1/queue/jobs/${id}/retry`);
 export const saveSettings = (next: Settings): Promise<void> => post("/api/v1/settings", next, "PUT");
 export const revealExports = (): Promise<void> => post("/api/v1/export/reveal");
+
+/** Adds a place, or with an id changes one. */
+export const savePlace = (place: Omit<Place, "id"> & { id?: string }): Promise<Place> =>
+  request("/api/v1/places", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(place),
+  });
+export const removePlace = (id: string): Promise<void> => post(`/api/v1/places/${id}`, undefined, "DELETE");
+
+/** Sets a scope's place to a place's id or NO_PLACE, or with "" lets it take what is set above it. */
+export const setPlace = (scope: PlaceScope, place: string): Promise<void> =>
+  post(
+    "/api/v1/geotags",
+    { scope: scope.kind, key: scope.kind === "day" ? scope.day : scope.kind === "photo" ? scope.asset.id : "", place },
+    "PUT",
+  );
 
 /** Lists the folders inside a folder on the computer, or with "" its drives. */
 export const listFolders = (path: string, signal: AbortSignal): Promise<FolderListing> =>
@@ -291,6 +341,9 @@ const receive = (m: ServerMessage): void => {
     }
     case "settings":
       settings.value = m.settings;
+      break;
+    case "geotags":
+      geotags.value = m.geotags;
       break;
     case "library.changed":
       void loadSnapshot();
