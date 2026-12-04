@@ -194,6 +194,10 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// warmAfter is how long a photograph stays open before its RAW is analysed, so paging
+// through photographs reads none of them.
+const warmAfter = time.Second
+
 // setView records the view a linked device moved to and tells every browser.
 func (s *Server) setView(next view, from *client) {
 	if next.Mode != "sdr" {
@@ -210,6 +214,13 @@ func (s *Server) setView(next view, from *client) {
 	s.hub.view(next, from)
 	s.mu.Unlock()
 	if a != nil && a.HasRAW {
-		s.renderer.warm(a.Asset)
+		time.AfterFunc(warmAfter, func() {
+			s.mu.Lock()
+			resting := s.view.AssetID == a.ID
+			s.mu.Unlock()
+			if resting {
+				s.renderer.warm(a.Asset)
+			}
+		})
 	}
 }
