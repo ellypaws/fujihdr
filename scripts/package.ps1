@@ -25,7 +25,7 @@ $files=git ls-files --cached
 $src=Open-Package 'FujiHDR-source'
 try {
  foreach($f in $files) {
-  if($f -notin $docs -and ($f -notmatch '^((cmd|pkg|src|native|scripts|notices)/.+|\.github/workflows/ci\.yml|\.gitattributes|\.gitignore|README.md|BUILD.md|package.json|tsconfig.json|bun.lock|go.mod|go.sum|embed.go)$' -or $f -match '\.(jpg|raf|jpeg|png|mp4|tsbuildinfo|pem|key|env|zip|exe|log)$')){throw "unexpected file $f"}
+  if($f -notin $docs -and ($f -notmatch '^((cmd|pkg|src|native|scripts|notices)/.+|\.github/workflows/(ci|platform)\.yml|\.gitattributes|\.gitignore|README.md|BUILD.md|package.json|tsconfig.json|bun.lock|go.mod|go.sum|embed.go)$' -or $f -match '\.(jpg|raf|jpeg|png|mp4|tsbuildinfo|pem|key|env|zip|exe|log)$')){throw "unexpected file $f"}
   Add-PackageFile $src $f $f
  }
 }finally{$src.Dispose()}
@@ -80,7 +80,7 @@ try {
 foreach($p in "bin/$package.zip",'bin/FujiHDR-source.zip'){
  $check=[IO.Compression.ZipFile]::OpenRead((Resolve-Path $p))
  try {
-  $bad=$check.Entries | Where-Object { $_.FullName -match '(^|/)(\.git|\.agents|data|picks.json|\.env|catalog.json|DSCF[0-9]+\.)' -and $_.FullName -notmatch '^source/(libheif|LibRaw)/' -and $_.FullName -notin '.gitattributes','.gitignore','.github/workflows/ci.yml' }
+  $bad=$check.Entries | Where-Object { $_.FullName -match '(^|/)(\.git|\.agents|data|picks.json|\.env|catalog.json|DSCF[0-9]+\.)' -and $_.FullName -notmatch '^source/(libheif|LibRaw)/' -and $_.FullName -notin '.gitattributes','.gitignore','.github/workflows/ci.yml','.github/workflows/platform.yml' }
   if($bad){throw $bad.FullName}
   "$p $($check.Entries.Count) entries, $((Get-Item $p).Length) bytes"
  }finally{$check.Dispose()}

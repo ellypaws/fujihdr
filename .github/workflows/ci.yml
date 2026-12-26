@@ -8,15 +8,8 @@ on:
 permissions:
   contents: read
 
-env:
-  CGO_ENABLED: "0"
-  CMAKE_BUILD_PARALLEL_LEVEL: "3"
-
 jobs:
-  build:
-    name: Build ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+  platform:
     strategy:
       fail-fast: false
       matrix:
@@ -27,142 +20,10 @@ jobs:
             target: linux-x64
           - runner: macos-15
             target: macos-arm64
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.mod
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: "1.5.0"
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
-        if: runner.os == 'Windows'
-        with:
-          version: "0.15.2"
-      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
-        if: runner.os == 'Windows'
-        with:
-          msystem: UCRT64
-          install: >-
-            git make autoconf automake libtool
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-nasm
-            mingw-w64-ucrt-x86_64-pkgconf
-      - name: Install native build tools on Linux
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build nasm autoconf automake libtool pkg-config
-      - name: Install native build tools on macOS
-        if: runner.os == 'macOS'
-        run: brew install ninja autoconf automake libtool pkgconf
-
-      - run: bun install --frozen-lockfile
-      - run: go mod download
-      - run: bun run typecheck
-      - run: bun run build
-      - run: go vet ./...
-      - run: go test ./...
-      - run: bun run native
-      - name: Build FFmpeg and ffprobe on Windows
-        if: runner.os == 'Windows'
-        shell: msys2 {0}
-        run: bash scripts/build-video.sh
-      - name: Build FFmpeg and ffprobe on Unix
-        if: runner.os != 'Windows'
-        shell: bash
-        run: bash scripts/build-video.sh
-      - name: Package binaries, notices and source
-        shell: pwsh
-        run: ./scripts/package.ps1
-      - name: Verify executables from the extracted package
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $dir = Join-Path $env:RUNNER_TEMP 'FujiHDR'
-          $archive = "$PWD/bin/FujiHDR-${{ matrix.target }}.zip"
-          if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $dir }
-          else { unzip -q $archive -d $dir }
-          if ($IsMacOS) {
-            plutil -lint "$dir/FujiHDR.app/Contents/Info.plist"
-            $dir = Join-Path $dir 'FujiHDR.app/Contents/MacOS'
-          }
-          Set-Location -LiteralPath $dir
-          $suffix = if ($IsWindows) { '.exe' } else { '' }
-          if ($IsLinux -and (readelf -h ./fujihdr | Out-String) -notmatch 'Type:\s+EXEC') {
-            throw 'The Linux file manager needs an executable ELF binary.'
-          }
-          & "./fujihdr$suffix" -help
-          & "./image-worker$suffix" capabilities
-          $movie = "$env:RUNNER_TEMP/fujihdr-video.webm"
-          $hlg = 'setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc,zscale=w=64:h=36,format=yuv420p10le'
-          & "./ffmpeg$suffix" -v error -f lavfi -i 'testsrc2=s=128x72:r=4' -f lavfi -i 'anullsrc=r=48000' -t 1 -vf $hlg -c:v libvpx-vp9 -c:a libopus $movie
-          $probe = & "./ffprobe$suffix" -v error -show_entries stream=codec_name,pix_fmt,color_transfer -of json $movie | ConvertFrom-Json
-          if ($probe.streams[0].codec_name -ne 'vp9' -or $probe.streams[0].pix_fmt -ne 'yuv420p10le' -or
-              $probe.streams[0].color_transfer -ne 'arib-std-b67' -or $probe.streams[1].codec_name -ne 'opus') {
-            throw 'The bundled video tools did not preserve the expected codecs and HLG signaling.'
-          }
-          $toneMap = 'scale=64:64:force_original_aspect_ratio=decrease,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable,zscale=t=bt709:m=bt709:r=full,format=yuvj420p'
-          & "./ffmpeg$suffix" -v error -i $movie -frames:v 1 -vf $toneMap -q:v 3 "$env:RUNNER_TEMP/fujihdr-poster.jpg"
-          & "./ffmpeg$suffix" -v error -i $movie -c:v copy -c:a aac "$env:RUNNER_TEMP/fujihdr-video.mp4"
-          $state = Join-Path $env:RUNNER_TEMP 'fujihdr-smoke'
-          New-Item -ItemType Directory -Path "$state/library" -Force | Out-Null
-          $app = Start-Process -FilePath "$dir/fujihdr$suffix" -ArgumentList @(
-            '-headless', '-listen', '127.0.0.1', '-port', '32117',
-            '-data', "`"$state/data`"", '-export', "`"$state/export`"", '-library', "`"$state/library`""
-          ) -PassThru
-          try {
-            curl --fail --silent --show-error --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 --output "$state/index.html" http://127.0.0.1:32117/
-          } finally {
-            if (!$app.HasExited) { Stop-Process -Id $app.Id }
-          }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          path: bin/FujiHDR-${{ matrix.target }}.zip
-          archive: false
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: runner.os == 'Linux'
-        with:
-          path: bin/FujiHDR-source.zip
-          archive: false
-          if-no-files-found: error
-
-  release:
-    name: Publish GitHub release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    uses: ./.github/workflows/platform.yml
+    with:
+      runner: ${{ matrix.runner }}
+      target: ${{ matrix.target }}
     permissions:
       actions: read
       contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: FujiHDR-*.zip
-          path: packages
-          merge-multiple: true
-          skip-decompress: true
-      - name: Verify packages and publish
-        working-directory: packages
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          files=(FujiHDR-{windows-x64,linux-x64,macos-arm64,source}.zip)
-          for file in "${files[@]}"; do
-            unzip -tq "$file"
-          done
-          sha256sum "${files[@]}" > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" \
-            --verify-tag --title "FujiHDR $GITHUB_REF_NAME" --notes-from-tag \
-            "${files[@]}" SHA256SUMS.txt

@@ -10,7 +10,7 @@
 
 ## Download
 
-Choose your computer, then **extract the ZIP**. Keep the extracted folder together.
+Choose your computer, then **extract the ZIP**. Keep the extracted folder together. Downloads appear as each build passes. If yours is missing, check [earlier releases](https://github.com/ellypaws/fujihdr/releases) for your computer.
 
 | Computer | Download | How to open it |
 | --- | --- | --- |
