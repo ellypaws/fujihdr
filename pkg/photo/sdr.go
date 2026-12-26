@@ -41,7 +41,11 @@ func decodeJPEG(path string) (*image.YCbCr, error) {
 		return nil, err
 	}
 	defer f.Close()
-	img, err := jpeg.Decode(bufio.NewReaderSize(f, 1<<20))
+	reader, err := cameraJPEG(f)
+	if err != nil {
+		return nil, err
+	}
+	img, err := jpeg.Decode(bufio.NewReaderSize(reader, 1<<20))
 	if err != nil {
 		return nil, fmt.Errorf("decode jpeg: %w", err)
 	}

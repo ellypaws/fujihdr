@@ -34,6 +34,7 @@ export function FolderBrowser({ title, folder, creates = false, chooseLabel = "C
   const [listing, setListing] = useState<Listing | null>(null);
   const [highlight, setHighlight] = useState(-1);
   const [busy, setBusy] = useState(false);
+  const [newFolder, setNewFolder] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   /** Set when the path was changed for the user, so the end of it is brought into view. */
   const moved = useRef(true);
@@ -86,11 +87,18 @@ export function FolderBrowser({ title, folder, creates = false, chooseLabel = "C
     } else if (exact) [target, exists] = [exact.path, true];
     else if (current) target = query;
   }
+  if (newFolder !== null) {
+    target = newFolder.trim() && !/[\\/]/.test(newFolder) && !/^\.+$/.test(newFolder.trim())
+      ? asDirectory(directory) + newFolder.trim()
+      : "";
+    exists = false;
+  }
   const canChoose = target !== "" && (exists || creates) && !busy;
 
   const go = (to: string): void => {
     moved.current = true;
     setHighlight(-1);
+    setNewFolder(null);
     setFailure(null);
     setQuery(to);
     input.current?.focus();
@@ -180,6 +188,7 @@ export function FolderBrowser({ title, folder, creates = false, chooseLabel = "C
           value={query}
           onInput={(e) => {
             setHighlight(-1);
+            setNewFolder(null);
             setFailure(null);
             setQuery(e.currentTarget.value);
           }}
@@ -192,10 +201,24 @@ export function FolderBrowser({ title, folder, creates = false, chooseLabel = "C
             <ArrowRight />
           </button>
         )}
+        {creates && found && directory && (
+          <button type="button" class="icon" aria-label="New folder" title="New folder"
+            disabled={busy} onClick={() => setNewFolder(newFolder === null ? "" : null)}>
+            <FolderPlus />
+          </button>
+        )}
         <button type="button" class="icon" aria-label="Close" title="Close" onClick={() => dialog.current?.close()}>
           <X />
         </button>
       </div>
+      {newFolder !== null && (
+        <form class="folder-navigation" onSubmit={(e) => { e.preventDefault(); choose(); }}>
+          <FolderPlus />
+          <input type="text" class="path-input" autofocus aria-label="New folder name" placeholder="New folder name"
+            value={newFolder} disabled={busy} onInput={(e) => setNewFolder(e.currentTarget.value)} />
+          <button type="button" class="text" onClick={() => setNewFolder(null)}>Cancel</button>
+        </form>
+      )}
       <div class="folders" aria-busy={!current}>
         <ul key={directory} id={listId} role="listbox" aria-label="Folders">
           {visible.map((entry, i) => (
@@ -212,7 +235,7 @@ export function FolderBrowser({ title, folder, creates = false, chooseLabel = "C
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => !busy && enter(entry.path)}
             >
-              {directory === "" ? <HardDrive /> : <Folder />}
+              {directory === "" && entry.path === entry.name ? <HardDrive /> : <Folder />}
               <span>{entry.name}</span>
               <ChevronRight aria-hidden="true" />
             </li>

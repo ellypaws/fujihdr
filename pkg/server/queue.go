@@ -50,6 +50,7 @@ type settings struct {
 	Concurrency int `json:"concurrency"`
 	// Format is "heic" or "jpeg".
 	Format string `json:"format"`
+	Verify bool   `json:"verify"`
 	// Folder is where exports are written.
 	Folder string `json:"folder"`
 	// Pattern names an exported file under the export folder, without its extension. {name},
@@ -203,7 +204,7 @@ func fileName(pattern string, a *asset) string {
 
 // pump starts waiting jobs while there is room. The caller holds s.mu.
 func (s *Server) pump() {
-	if s.queue.Paused {
+	if s.ctx.Err() != nil || s.queue.Paused {
 		return
 	}
 	for _, j := range s.queue.Jobs {
@@ -240,7 +241,7 @@ func (s *Server) work(j *job) {
 	export, chosen, at := j.Export, s.settings, s.geotags.of(a)
 	s.mu.Unlock()
 
-	out, err := s.renderer.render(s.ctx, a.Asset, recipe, false)
+	out, err := s.renderer.render(s.ctx, a.Asset, recipe, chosen.Verify)
 	if s.ctx.Err() != nil {
 		return
 	}
@@ -436,6 +437,15 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if next.Folder != was.Folder {
+		if dest, err := os.Stat(next.Folder); err == nil {
+			for _, dir := range s.libraryPaths {
+				if source, err := os.Stat(dir); err == nil && os.SameFile(source, dest) {
+					s.mu.Unlock()
+					fail(w, 409, "Choose a separate export folder so your photos stay visible.")
+					return
+				}
+			}
+		}
 		if err := os.MkdirAll(next.Folder, 0o755); err != nil {
 			s.mu.Unlock()
 			fail(w, http.StatusBadRequest, "that folder cannot be created")

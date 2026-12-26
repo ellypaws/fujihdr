@@ -23,7 +23,7 @@ import (
 
 // pipeline is part of every rendering's hash. Raise it when the same inputs would now
 // produce a different file.
-const pipeline = "6"
+const pipeline = "7"
 
 const (
 	thumbSide = 640
@@ -53,6 +53,8 @@ type rendering struct {
 // renderer makes and caches everything derived from the library: analyses in memory,
 // gain-map JPEGs and thumbnails on disk.
 type renderer struct {
+	version string
+	colors  map[int][]byte
 	// ctx ends when the server stops, which stops work no request is waiting for.
 	ctx     context.Context
 	worker  worker.Worker
@@ -86,8 +88,20 @@ type analysed struct {
 
 func newRenderer(ctx context.Context, w worker.Worker, data string) *renderer {
 	cpus := runtime.NumCPU()
+	colors := map[int][]byte{}
+	version := pipeline
+	if content, err := os.ReadFile(filepath.Join(data, "looks.json")); err == nil {
+		if json.Unmarshal(content, &colors) != nil || colors == nil {
+			colors = map[int][]byte{}
+		}
+		if len(colors) > 0 {
+			version += fmt.Sprintf("-%x", sha256.Sum256(content))
+		}
+	}
 	return new(renderer{
 		ctx:        ctx,
+		version:    version,
+		colors:     colors,
 		worker:     w,
 		dir:        filepath.Join(data, "derivatives"),
 		thumbs:     filepath.Join(data, "thumbs"),
@@ -196,7 +210,7 @@ func (rd *renderer) load(id, hash string) *rendering {
 
 // cached returns the rendering already on disk for a recipe, or nil.
 func (rd *renderer) cached(a library.Asset, recipe photo.Recipe) *rendering {
-	return rd.load(a.ID, renderHash(pipeline, a, recipe))
+	return rd.load(a.ID, renderHash(rd.version, a, recipe))
 }
 
 // analysis measures a pair once and remembers the result for the recipes that follow.
@@ -222,6 +236,9 @@ func (rd *renderer) analysis(ctx context.Context, a library.Asset) (*photo.Analy
 		}
 		// A failure before anything was measured, such as an unreadable file, may not repeat.
 		if an != nil {
+			if err == nil {
+				an.UseColors(rd.colors[an.Camera.Fuji.FilmMode])
+			}
 			rd.remember(analysed{key, an, err})
 		}
 		return an, err
@@ -304,7 +321,7 @@ func (rd *renderer) warm(a library.Asset) {
 // render returns the gain-map JPEG for a recipe, making it on first use. With verify it also
 // confirms the file through an independent decode.
 func (rd *renderer) render(ctx context.Context, a library.Asset, recipe photo.Recipe, verify bool) (*rendering, error) {
-	hash := renderHash(pipeline, a, recipe)
+	hash := renderHash(rd.version, a, recipe)
 	// A caller that joins a render started without verify gets an unchecked file back, and
 	// the second pass then only runs the check.
 	for range 2 {
@@ -326,7 +343,7 @@ func (rd *renderer) make(a library.Asset, recipe photo.Recipe, hash string, veri
 	if err != nil {
 		return nil, err
 	}
-	if recipe.Develops() {
+	if a.RAWOnly || recipe.Develops() {
 		if err := rd.develop(rd.ctx, a); err != nil {
 			return nil, err
 		}

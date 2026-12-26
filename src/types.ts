@@ -56,6 +56,7 @@ export type Shot = {
   exposureBias: number;
   /** Film simulation name, empty when unknown. */
   film: string;
+  filmCode: number;
   /** Dynamic range setting in percent, 0 when unknown. */
   dynamicRange: number;
   /** True for the HDR drive mode, where the camera merges several frames. */
@@ -75,6 +76,7 @@ export type Asset = {
   /** The day it was taken on the camera's clock, as 2026-11-28. */
   day: string;
   hasRaw: boolean;
+  rawOnly?: boolean;
   width: number;
   height: number;
   video?: boolean;
@@ -126,6 +128,7 @@ export type Settings = {
   /** How many queued photographs are worked on at once. */
   concurrency: number;
   format: Format;
+  verify: boolean;
   folder: string;
   /** Names an exported file, without its extension, from {name}, {date} and {film}. A slash starts a folder. */
   pattern: string;
@@ -150,11 +153,22 @@ export type Geotags = {
 /** What a place is set for: every day without its own, one day, or one photograph. */
 export type PlaceScope = { kind: "default" } | { kind: "day"; day: string } | { kind: "photo"; asset: Asset };
 
+export type SubjectProgress = {
+  phase: "" | "setup" | "download" | "scan" | "pausing" | "paused" | "done" | "error";
+  done: number;
+  skipped: number;
+  total: number;
+  error?: string;
+};
+
 export type Snapshot = {
+  subjectProgress?: SubjectProgress;
   assets: Asset[];
   view: View;
   queue: Queue;
   desktop: boolean;
+  canQuit: boolean;
+  libraryName?: string;
   insecure: boolean;
   settings: Settings;
   maxConcurrency: number;
@@ -209,6 +223,7 @@ export type ServerMessage =
   | { type: "queue.job"; job: Job }
   | { type: "settings"; settings: Settings }
   | { type: "geotags"; geotags: Geotags }
+  | { type: "subjects"; subjects: SubjectProgress }
   | { type: "library.changed" };
 
 /** An exported video's poster is made from the export, and the hash keeps it apart from the camera's. */

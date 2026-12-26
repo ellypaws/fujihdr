@@ -55,6 +55,16 @@ func lookFor(filmMode int) *look {
 	return looks()[filmMode]
 }
 
+// UseColors selects a fitted camera profile before the analysis is shared.
+func (a *Analysis) UseColors(data []byte) {
+	a.custom, _ = parseLook(data)
+}
+
+func ValidColors(data []byte) bool {
+	_, err := parseLook(data)
+	return err == nil
+}
+
 func parseLook(data []byte) (*look, error) {
 	values := lookSize * lookSize * lookSize * 3
 	if len(data) != 8+values*4 || string(data[:4]) != lookMagic || binary.LittleEndian.Uint32(data[4:]) != lookSize {
@@ -63,6 +73,9 @@ func parseLook(data []byte) (*look, error) {
 	l := &look{delta: make([]float32, values)}
 	for i := range l.delta {
 		l.delta[i] = math.Float32frombits(binary.LittleEndian.Uint32(data[8+i*4:]))
+		if !(l.delta[i] >= -1 && l.delta[i] <= 1) {
+			return nil, errors.New("invalid color adjustment")
+		}
 	}
 	return l, nil
 }
@@ -189,6 +202,9 @@ func NewLookFit() *LookFit {
 
 // Add feeds one analysed pair into the fit.
 func (f *LookFit) Add(a *Analysis) error {
+	if a.JPEG == a.RAF {
+		return errors.New("fitting a film look needs a separate camera JPEG")
+	}
 	if a.resp == nil {
 		return errors.New("the pair has no tone curve")
 	}

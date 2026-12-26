@@ -4,7 +4,7 @@ import { Grid } from "./Grid.tsx";
 import { QueuePanel } from "./Queue.tsx";
 import { Shelf } from "./Shelf.tsx";
 import { Viewer } from "./Viewer.tsx";
-import { assets, cycleTheme, loadProblem, loadSnapshot, modalOpen, openDay, openId } from "./state.ts";
+import { assets, cycleTheme, loadProblem, loadSnapshot, modalOpen, openDay, openId, stopped } from "./state.ts";
 
 export function App() {
   useEffect(() => {
@@ -16,6 +16,12 @@ export function App() {
     return () => removeEventListener("keydown", onKey);
   }, []);
 
+  if (stopped.value) return (
+    <main class="startup">
+      <h1>FujiHDR has closed</h1>
+      <p>You can close this tab. Open FujiHDR again to view your photos.</p>
+    </main>
+  );
   const list = assets.value;
   if (!list) return (
     <main class="startup">

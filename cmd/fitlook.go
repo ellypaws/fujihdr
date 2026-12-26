@@ -46,7 +46,7 @@ func fitLook(ctx context.Context, args []string) error {
 	slots := make(chan struct{}, min(max(runtime.NumCPU()/4, 1), 6))
 	var wg sync.WaitGroup
 	for _, a := range assets {
-		if !a.HasRAW {
+		if !a.HasRAW || a.RAWOnly {
 			continue
 		}
 		wg.Go(func() {

@@ -3,6 +3,8 @@ package server
 import (
 	"io/fs"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 // drives lists the roots of the drives present, such as C:\.
@@ -14,6 +16,9 @@ func drives() []folderEntry {
 			root := string(rune('A'+i)) + `:\`
 			roots = append(roots, folderEntry{Name: root, Path: root})
 		}
+	}
+	if dir, err := windows.KnownFolderPath(windows.FOLDERID_Pictures, 0); err == nil {
+		roots = append(roots, folderEntry{Name: "Pictures", Path: dir})
 	}
 	return roots
 }

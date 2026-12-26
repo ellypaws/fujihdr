@@ -11,9 +11,6 @@ import (
 // gainMapScale is how many camera JPEG pixels one gain map pixel covers per side.
 const gainMapScale = 2
 
-// rawSaturation is the log2 RAW luminance of a neutral patch at sensor saturation.
-const rawSaturation = 0.0
-
 // gainPlan is the gain map before encoding: stops of boost per gain map pixel.
 type gainPlan struct {
 	W, H  int
@@ -50,7 +47,7 @@ func planGain(rawLum []float32, jw, jh, fullW, fullH int, resp *response, recipe
 			for x := range jw {
 				dx, dy := float64(x)-cx, float64(y)-cy
 				r2 := (dx*dx + dy*dy) / norm2
-				l := min(math.Log2(float64(max(rawLum[y*jw+x], 1e-6))), rawSaturation)
+				l := math.Log2(float64(max(rawLum[y*jw+x], 1e-6)))
 				l += resp.vignette[0]*r2 + resp.vignette[1]*r2*r2
 				blocks.Pix[y*jw+x] = float32(soften(liftAt(l)))
 			}

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Check, Copy, RefreshCw, Smartphone, Trash, X } from "lucide-preact";
 import {
   ApiError,
+  canQuit,
+  sharingSettings,
   devicesChanged,
   insecure,
   listDevices,
@@ -54,12 +56,12 @@ export function PhoneButton() {
       <button type="button" class="icon" title={title} aria-label={title} onClick={() => setOpen(true)}>
         <Smartphone />
       </button>
-      {open && <PhoneDialog direct={direct} title={title} onClose={() => setOpen(false)} />}
+      {open && <PhoneDialog direct={direct} title={title} onClose={() => setOpen(false)} onSettings={canQuit.value ? () => { setOpen(false); sharingSettings.value = true; } : undefined} />}
     </>
   );
 }
 
-function PhoneDialog({ direct, title, onClose }: { direct: boolean; title: string; onClose: () => void }) {
+export function PhoneDialog({ direct, title, onClose, onSettings }: { direct: boolean; title: string; onClose: () => void; onSettings?: (() => void) | undefined }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const link = useRef<HTMLInputElement>(null);
   const [pairing, setPairing] = useState<PairingLinks | null>(null);
@@ -278,7 +280,8 @@ function PhoneDialog({ direct, title, onClose }: { direct: boolean; title: strin
       )}
       {pairing && options?.length === 0 && (
         <p class="note">
-          No sharing address is available on the listening interfaces. Check your network connection or the startup address.
+          Choose a network on the computer to connect a phone.{" "}
+          {onSettings && <button class="text" type="button" onClick={onSettings}>Open sharing settings</button>}
         </p>
       )}
       {!pairing && !failure && <p class="note" role="status">Finding networks…</p>}

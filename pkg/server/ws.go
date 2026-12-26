@@ -22,11 +22,12 @@ type message struct {
 	// Own marks the "view.changed" that answers the receiver's own "view.set".
 	Own bool `json:"own,omitempty"`
 	// Phones is how many browsers other than the one on this computer have the app open.
-	Phones   *int      `json:"phones,omitempty"`
-	Queue    *queue    `json:"queue,omitempty"`
-	Job      *job      `json:"job,omitempty"`
-	Settings *settings `json:"settings,omitempty"`
-	Geotags  *geotags  `json:"geotags,omitempty"`
+	Phones   *int             `json:"phones,omitempty"`
+	Queue    *queue           `json:"queue,omitempty"`
+	Job      *job             `json:"job,omitempty"`
+	Settings *settings        `json:"settings,omitempty"`
+	Geotags  *geotags         `json:"geotags,omitempty"`
+	Subjects *subjectProgress `json:"subjects,omitempty"`
 }
 
 // hub fans messages out to every open browser.
@@ -136,7 +137,9 @@ func (h *hub) broadcast(m message) {
 	defer h.mu.Unlock()
 	for c := range h.clients {
 		if c.remote {
-			c.push(remote)
+			if m.Subjects == nil {
+				c.push(remote)
+			}
 		} else {
 			c.push(data)
 		}
@@ -173,6 +176,7 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 	ctx, cancel := context.WithCancel(r.Context())
+	defer context.AfterFunc(s.ctx, cancel)()
 	defer cancel()
 
 	c := new(client{send: make(chan []byte, 64), drop: cancel, device: device, remote: remote})

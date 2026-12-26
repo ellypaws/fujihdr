@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -277,6 +278,13 @@ func cli() string {
 	}
 	if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
 		return filepath.Join(programFiles, "Tailscale", "tailscale.exe")
+	}
+	if runtime.GOOS == "darwin" {
+		for _, name := range []string{"/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"} {
+			if p, err := exec.LookPath(name); err == nil {
+				return p
+			}
+		}
 	}
 	return "tailscale"
 }

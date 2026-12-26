@@ -14,7 +14,6 @@ import (
 )
 
 // render writes gain-map JPEGs for RAW files named on the command line, without the server.
-// Each RAW needs its camera JPEG beside it.
 func render(ctx context.Context, args []string) error {
 	recipe := photo.DefaultRecipe()
 	flags := flag.NewFlagSet("render", flag.ExitOnError)
@@ -46,7 +45,20 @@ func render(ctx context.Context, args []string) error {
 		}
 		target := filepath.Join(dir, filepath.Base(stem)+" HDR.jpg")
 		start := time.Now()
-		an, err := photo.Analyze(ctx, w, raf, stem+".JPG", scratch)
+		source := raf
+		entries, err := os.ReadDir(filepath.Dir(raf))
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			ext := filepath.Ext(entry.Name())
+			if entry.Type().IsRegular() && (strings.EqualFold(ext, ".jpg") || strings.EqualFold(ext, ".jpeg")) &&
+				strings.EqualFold(strings.TrimSuffix(entry.Name(), ext), filepath.Base(stem)) {
+				source = filepath.Join(filepath.Dir(raf), entry.Name())
+				break
+			}
+		}
+		an, err := photo.Analyze(ctx, w, raf, source, scratch)
 		if err != nil {
 			return fmt.Errorf("%s: %w", raf, err)
 		}

@@ -23,6 +23,7 @@ type Asset struct {
 	Folder   string    `json:"folder"`
 	Captured time.Time `json:"captured"`
 	HasRAW   bool      `json:"hasRaw"`
+	RAWOnly  bool      `json:"rawOnly,omitempty"`
 
 	Video  bool   `json:"video,omitempty"`
 	Source string `json:"-"`
@@ -34,7 +35,7 @@ type Asset struct {
 	RawSize     int64     `json:"-"`
 }
 
-// Scan lists movies and JPEGs in root and its subfolders, pairing each JPEG with the RAF of the
+// Scan lists movies, RAFs and JPEGs in root and its subfolders, pairing each JPEG with the RAF of the
 // same name. Pairs are matched within one folder only, since cameras reuse file names across
 // folders. Captured starts as the file's modification time.
 func Scan(root string, excluded ...string) ([]Asset, error) {
@@ -56,6 +57,22 @@ func scanTree(dir, folder string, assets *[]Asset, excluded []string) error {
 	if err != nil {
 		return err
 	}
+	// A previous storage folder can remain under a photo root after a move.
+	// Never include its generated images in another library.
+	if len(entries) >= 4 {
+		_, settings := slices.BinarySearchFunc(entries, "settings.json", func(e os.DirEntry, name string) int { return strings.Compare(e.Name(), name) })
+		if settings {
+			var matches int
+			for _, entry := range entries {
+				if entry.IsDir() && (entry.Name() == "thumbs" || entry.Name() == "derivatives" || entry.Name() == "scratch") {
+					matches++
+				}
+			}
+			if matches == 3 {
+				return nil
+			}
+		}
+	}
 	// Names starting with a dot are other systems' side files, such as the ones macOS leaves
 	// beside every file it touches on a card.
 	entries = slices.DeleteFunc(entries, func(e os.DirEntry) bool { return strings.HasPrefix(e.Name(), ".") })
@@ -74,16 +91,25 @@ func scanTree(dir, folder string, assets *[]Asset, excluded []string) error {
 
 func scanFolder(dir, folder string, entries []os.DirEntry) []Asset {
 	raws := map[string]os.DirEntry{}
+	jpegs := map[string]bool{}
 	for _, e := range entries {
-		if e.Type().IsRegular() && strings.EqualFold(filepath.Ext(e.Name()), ".raf") {
-			raws[strings.ToLower(stem(e.Name()))] = e
+		if !e.Type().IsRegular() {
+			continue
+		}
+		key := strings.ToLower(stem(e.Name()))
+		switch strings.ToLower(filepath.Ext(e.Name())) {
+		case ".raf":
+			raws[key] = e
+		case ".jpg", ".jpeg":
+			jpegs[key] = true
 		}
 	}
 	var assets []Asset
 	for _, e := range entries {
 		ext := strings.ToLower(filepath.Ext(e.Name()))
 		video := ext == ".mov" || ext == ".mp4" || ext == ".m4v"
-		if !e.Type().IsRegular() || (!video && ext != ".jpg" && ext != ".jpeg") {
+		standalone := ext == ".raf" && !jpegs[strings.ToLower(stem(e.Name()))]
+		if !e.Type().IsRegular() || (!video && !standalone && ext != ".jpg" && ext != ".jpeg") {
 			continue
 		}
 		info, err := e.Info()
@@ -101,7 +127,9 @@ func scanFolder(dir, folder string, entries []os.DirEntry) []Asset {
 			Modified: info.ModTime(),
 			Size:     info.Size(),
 		}
-		if raw, ok := raws[strings.ToLower(a.Name)]; ok && !video {
+		if standalone {
+			a.RAF, a.HasRAW, a.RAWOnly = a.Source, true, true
+		} else if raw, ok := raws[strings.ToLower(a.Name)]; ok && !video {
 			if rawInfo, err := raw.Info(); err == nil {
 				a.RAF, a.HasRAW = filepath.Join(dir, raw.Name()), true
 				a.RawModified, a.RawSize = rawInfo.ModTime(), rawInfo.Size()

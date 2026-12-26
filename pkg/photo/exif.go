@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -42,7 +43,8 @@ type Shot struct {
 	ExposureBias float64 `json:"exposureBias"`
 	// Film names the film simulation. It is empty when the file does not say or the code is
 	// not a known one.
-	Film string `json:"film"`
+	Film     string `json:"film"`
+	FilmCode int    `json:"filmCode"`
 	// DynamicRange is the dynamic range the JPEG was developed with in percent, 0 when the
 	// file does not say.
 	DynamicRange int `json:"dynamicRange"`
@@ -128,8 +130,12 @@ func readJPEGTags(path string) (jpegTags, error) {
 		return tags, err
 	}
 	defer f.Close()
+	reader, err := cameraJPEG(f)
+	if err != nil {
+		return tags, err
+	}
 	head := make([]byte, 1<<17)
-	n, _ := f.Read(head)
+	n, _ := io.ReadFull(reader, head)
 	head = head[:n]
 	if config, err := jpeg.DecodeConfig(bytes.NewReader(head)); err == nil {
 		tags.Width, tags.Height = config.Width, config.Height
@@ -261,6 +267,55 @@ func parseTIFF(t []byte, tags *jpegTags) {
 	})
 }
 
+// setDimensions updates the embedded preview's EXIF for the developed frame.
+// Keep directory offsets intact for the maker note and thumbnail.
+func setDimensions(t []byte, width, height int) {
+	if len(t) < 8 {
+		return
+	}
+	var order binary.ByteOrder = binary.LittleEndian
+	if t[0] == 'M' {
+		order = binary.BigEndian
+	}
+	at := int(order.Uint32(t[4:]))
+	for range 2 {
+		if at < 8 || at+2 > len(t) {
+			return
+		}
+		count := int(order.Uint16(t[at:]))
+		var next int
+		for i := range count {
+			pos := at + 2 + i*12
+			if pos+12 > len(t) {
+				return
+			}
+			entry := t[pos : pos+12]
+			if order.Uint32(entry[4:]) != 1 {
+				continue
+			}
+			var size int
+			switch order.Uint16(entry) {
+			case 0x8769:
+				next = int(order.Uint32(entry[8:]))
+				continue
+			case 0x100, 0xa002:
+				size = width
+			case 0x101, 0xa003:
+				size = height
+			default:
+				continue
+			}
+			switch order.Uint16(entry[2:]) {
+			case 3:
+				order.PutUint16(entry[8:], uint16(size))
+			case 4:
+				order.PutUint32(entry[8:], uint32(size))
+			}
+		}
+		at = next
+	}
+}
+
 // parseFujiNote reads a Fujifilm maker note, which is little endian whatever the file is and
 // counts its offsets from its own start.
 func parseFujiNote(m []byte, shot *Shot) {
@@ -284,6 +339,7 @@ func parseFujiNote(m []byte, shot *Shot) {
 			shot.HDR = value == pictureModeHDR
 		case 0x1401:
 			shot.Film = filmNames[value]
+			shot.FilmCode = int(value)
 		case 0x1403:
 			shot.DynamicRange = int(value)
 		case 0x1444:

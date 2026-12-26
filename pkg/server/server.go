@@ -37,9 +37,14 @@ import (
 )
 
 type Config struct {
+	reopen           bool
+	home, exportRoot string
+	prefs            preferences
+	ready            chan string
 	// Libraries replaces the saved library folders when supplied at startup.
 	Libraries   []string
 	OpenBrowser bool
+	Quit        context.CancelFunc
 	// Data holds rendered files, thumbnails and paired devices.
 	Data string
 	// Export is the folder batch exports are written into.
@@ -60,6 +65,9 @@ type Config struct {
 }
 
 type Server struct {
+	changes  chan change
+	next     *change
+	started  bool
 	cfg      Config
 	ctx      context.Context
 	renderer *renderer
@@ -70,7 +78,9 @@ type Server struct {
 	scanning sync.Mutex
 	scanned  string
 
-	mu sync.Mutex
+	mu              sync.Mutex
+	subjectProgress subjectProgress
+	subjectRun      string
 	// assets are in the order they were taken. Both it and byID are replaced whole when the
 	// library changes, never altered in place.
 	assets        []*asset
@@ -153,7 +163,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		}
 	}
 	s := new(Server{
-		cfg:      cfg,
+		cfg: cfg, changes: make(chan change),
 		ctx:      ctx,
 		renderer: newRenderer(ctx, cfg.Worker, cfg.Data),
 		devices:  loadDevices(filepath.Join(cfg.Data, "devices.json")),
@@ -214,6 +224,9 @@ func (s *Server) watch() {
 func (s *Server) sync() {
 	s.scanning.Lock()
 	defer s.scanning.Unlock()
+	if s.ctx.Err() != nil {
+		return
+	}
 	s.scanLibrary()
 }
 
@@ -223,7 +236,11 @@ func (s *Server) scanLibrary() {
 	roots, known, export := s.libraryPaths, s.byID, s.settings.Folder
 	s.mu.Unlock()
 
-	found, issues := library.ScanRoots(roots, s.legacyLibrary, s.cfg.Data, export)
+	excluded := []string{s.cfg.home, export}
+	for _, c := range s.cfg.prefs.Collections {
+		excluded = append(excluded, c.Data)
+	}
+	found, issues := library.ScanRoots(roots, s.legacyLibrary, excluded...)
 	mark := sha256.New()
 	indexPath := filepath.Join(s.cfg.Data, "subjects.json")
 	if info, err := os.Stat(indexPath); err == nil {
@@ -351,6 +368,22 @@ func (s *Server) recipesFile() string {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/snapshot", s.snapshot)
+	mux.HandleFunc("POST /api/v1/film-colors", s.fitColors)
+	mux.HandleFunc("GET /api/v1/film-colors/{film}", s.downloadColors)
+	mux.HandleFunc("GET /api/v1/preferences", s.preferences)
+	mux.HandleFunc("POST /api/v1/preferences", s.preferences)
+	mux.HandleFunc("POST /api/v1/quit", func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.Quit == nil || !onComputer(r) || !strings.EqualFold(r.Header.Get("Origin"), requestOrigin(r)) {
+			fail(w, http.StatusForbidden, "Quit FujiHDR from this computer.")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		_ = http.NewResponseController(w).Flush()
+		s.cfg.Quit()
+	})
+	mux.HandleFunc("POST /api/v1/subjects", s.startSubjects)
+	mux.HandleFunc("DELETE /api/v1/subjects", s.startSubjects)
+	mux.HandleFunc("GET /api/v1/subjects/{run}", s.subjectActive)
 	mux.HandleFunc("GET /api/v1/assets/{id}/thumb", s.thumb)
 	mux.HandleFunc("GET /api/v1/assets/{id}/video", s.video)
 	mux.HandleFunc("GET /api/v1/assets/{id}/export/{hash}", s.exportedVideo)
@@ -413,11 +446,12 @@ func (s *Server) answers(r *http.Request) bool {
 	return s.tailnet != nil && strings.EqualFold(name, s.tailnet.Name)
 }
 
-func (s *Server) desktopHost() string {
-	if s.cfg.Listen.IsLoopback() {
-		return s.cfg.Listen.String()
+func (s *Server) desktopHost() string { return loopbackHost(s.cfg.Listen) }
+func loopbackHost(listen netip.Addr) string {
+	if listen.IsLoopback() {
+		return listen.String()
 	}
-	if s.cfg.Listen.Is6() {
+	if listen.Is6() {
 		return "::1"
 	}
 	return "127.0.0.1"
@@ -516,7 +550,22 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	if err := serve(s.cfg.Port, nil); err != nil {
+		// Opening the program again after closing the browser tab should
+		// take the user back to the running library.
+		if s.cfg.OpenBrowser || s.cfg.reopen {
+			client := http.Client{Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			if res, e := client.Head(s.URL()); e == nil {
+				res.Body.Close()
+				if res.Header.Get("X-FujiHDR") == "desktop" {
+					return openOnDesktop(ctx, s.URL()).Run()
+				}
+			}
+		}
 		return err
+	}
+	s.started = true
+	if s.cfg.ready != nil {
+		s.cfg.ready <- s.URL()
 	}
 	if s.cfg.Insecure {
 		for _, adapter := range s.shareInterfaces() {
@@ -576,6 +625,8 @@ func (s *Server) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 	case err = <-errs:
+	case next := <-s.changes:
+		s.next = &next
 	}
 	stopServing()
 	funnelDone := s.stopFunnel()
@@ -584,7 +635,14 @@ func (s *Server) Run(ctx context.Context) error {
 	mu.Lock()
 	defer mu.Unlock()
 	for _, srv := range servers {
-		srv.Shutdown(stop)
+		if s.next != nil {
+			// Close listeners before rebinding. The settings response stays
+			// open until the next instance has an address to return.
+			srv.SetKeepAlivesEnabled(false)
+			srv.Shutdown(ctx)
+		} else {
+			srv.Shutdown(stop)
+		}
 	}
 	if funnelDone != nil {
 		select {
@@ -610,18 +668,21 @@ type subjects struct {
 }
 
 type snapshot struct {
-	Assets []*asset `json:"assets"`
-	View   view     `json:"view"`
-	Queue  queue    `json:"queue"`
+	Assets      []*asset `json:"assets"`
+	View        view     `json:"view"`
+	Queue       queue    `json:"queue"`
+	LibraryName string   `json:"libraryName,omitempty"`
 	// Desktop is true for a browser that may do what the one on this computer may, such as
 	// pair phones.
 	Desktop  bool     `json:"desktop"`
+	CanQuit  bool     `json:"canQuit"`
 	Insecure bool     `json:"insecure"`
 	Settings settings `json:"settings"`
 	// MaxConcurrency is the most photographs the queue can work on at once.
-	MaxConcurrency int             `json:"maxConcurrency"`
-	LibraryFolders []libraryFolder `json:"libraryFolders"`
-	Geotags        geotags         `json:"geotags"`
+	MaxConcurrency  int              `json:"maxConcurrency"`
+	LibraryFolders  []libraryFolder  `json:"libraryFolders"`
+	Geotags         geotags          `json:"geotags"`
+	SubjectProgress *subjectProgress `json:"subjectProgress,omitempty"`
 }
 
 func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
@@ -639,10 +700,18 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 			roots[i].Path = ""
 		}
 	}
-	body, err := json.Marshal(snapshot{
-		Assets: s.assets, View: s.view, Queue: s.queue, Desktop: desktop, Insecure: s.cfg.Insecure,
+	var progress *subjectProgress
+	if _, _, ok := subjectRuntimeArchive(); ok && onComputer(r) {
+		progress = &s.subjectProgress
+	}
+	name := ""
+	if onComputer(r) {
+		name = s.cfg.prefs.current().Name
+	}
+	body, err := json.Marshal(snapshot{LibraryName: name,
+		Assets: s.assets, View: s.view, Queue: s.queue, Desktop: desktop, CanQuit: onComputer(r) && s.cfg.Quit != nil, Insecure: s.cfg.Insecure,
 		Settings: chosen, MaxConcurrency: s.renderer.widest(), LibraryFolders: roots,
-		Geotags: s.geotags,
+		Geotags: s.geotags, SubjectProgress: progress,
 	})
 	s.mu.Unlock()
 	if err != nil {
@@ -693,12 +762,31 @@ func (s *Server) original(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "no such photograph")
 		return
 	}
-	if a.Video {
+	if a.Video || (a.RAWOnly && r.URL.Query().Has("download")) {
+		if a.RAWOnly {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(a.Source)}))
 		http.ServeFile(w, r, a.Source)
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
+	if a.RAWOnly {
+		f, err := os.Open(a.Source)
+		if err != nil {
+			fail(w, http.StatusNotFound, "Cannot open this photo.")
+			return
+		}
+		defer f.Close()
+		preview, err := photo.RAFPreview(f)
+		if err != nil {
+			fail(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		http.ServeContent(w, r, "preview.jpg", a.Modified, preview)
+		return
+	}
 	if !r.URL.Query().Has("download") {
 		w.Header().Set("Cache-Control", "private, max-age=3600")
 		http.ServeFile(w, r, a.Source)
@@ -759,8 +847,29 @@ func (s *Server) hdr(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Has("download") {
 		s.mu.Lock()
-		chosen, at := s.settings, s.geotags.of(a)
+		chosen, at, recipe := s.settings, s.geotags.of(a), a.Recipe
 		s.mu.Unlock()
+		// A download can start while the viewer is showing the quick preview.
+		// Join the full render even if it finished between the click and this request.
+		if recipe.Develops() && !a.RAWOnly {
+			quick := recipe
+			quick.Detail = false
+			if hash == renderHash(s.renderer.version, a.Asset, quick) {
+				full, err := s.renderer.render(r.Context(), a.Asset, recipe, chosen.Verify)
+				if err != nil {
+					fail(w, http.StatusInternalServerError, "Could not finish the full-resolution photo. Try again.")
+					return
+				}
+				hash = full.Hash
+				file = s.renderer.file(a.ID, hash)
+			}
+		}
+		if chosen.Verify && hash == renderHash(s.renderer.version, a.Asset, recipe) {
+			if _, err := s.renderer.render(r.Context(), a.Asset, recipe, true); err != nil {
+				fail(w, http.StatusInternalServerError, "The HDR check failed. Try rendering this photo again.")
+				return
+			}
+		}
 		// A download has no folders, so it takes the last part of the name.
 		name := path.Base(fileName(chosen.Pattern, a))
 		// The same address gives another file once the format or the place changes.
@@ -827,7 +936,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	// Demosaicing the RAW takes seconds, so a recipe that waits on it shows its quick version
 	// first and the full one replaces it.
-	if req.Recipe.Develops() && s.renderer.cached(a.Asset, req.Recipe) == nil && !s.renderer.developed(a.Asset) {
+	if !req.Verify && !a.RAWOnly && req.Recipe.Develops() && s.renderer.cached(a.Asset, req.Recipe) == nil && !s.renderer.developed(a.Asset) {
 		quick := req.Recipe
 		quick.Detail = false
 		out, err := s.renderer.render(r.Context(), a.Asset, quick, false)
@@ -871,7 +980,7 @@ func (s *Server) refine(a *asset, recipe photo.Recipe, verify bool) {
 	}
 	a.Refining = false
 	if err != nil {
-		// The quick version stays.
+		a.Problem = "Full resolution failed. Showing a preview"
 		slog.Warn("refine", "photo", a.Name, "err", err)
 	} else {
 		a.HDR = out
@@ -963,6 +1072,9 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		name = "index.html"
 	}
 	if name == "index.html" {
+		if onComputer(r) {
+			w.Header().Set("X-FujiHDR", "desktop")
+		}
 		w.Header().Set("Cache-Control", "no-cache")
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

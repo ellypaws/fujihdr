@@ -180,7 +180,7 @@ function Photo({ asset, list }: Props) {
     onTap: () => (controlsShown.value = !controlsShown.value),
   });
 
-  const render = (recipe: Recipe, delay: number): void => {
+  const render = (recipe: Recipe, delay: number, verify = false): void => {
     clearTimeout(timer.current);
     pending.current?.abort();
     const controller = new AbortController();
@@ -189,7 +189,7 @@ function Photo({ asset, list }: Props) {
     setFailure(null);
     timer.current = setTimeout(async () => {
       try {
-        await renderAsset(asset.id, recipe, controller.signal);
+        await renderAsset(asset.id, recipe, controller.signal, verify);
         if (controller.signal.aborted) return;
         setDraft(null);
         setBusy(false);
@@ -247,7 +247,7 @@ function Photo({ asset, list }: Props) {
   const shownHdr = latest && (front ?? null);
   const sdr = mode.value === "sdr";
   // Kept once loaded, so switching back and forth does not decode it again.
-  const showCamera = sdr && (!CAN_LIMIT_RANGE || hdr?.recipe.recover !== 0);
+  const showCamera = sdr && (asset.rawOnly || !CAN_LIMIT_RANGE || hdr?.recipe.recover !== 0);
   if (!latest || showCamera) originalWanted.current = true;
   const hdrFiles = [...new Set([shownHdr, latest])].filter((url) => url !== null);
 
@@ -261,8 +261,9 @@ function Photo({ asset, list }: Props) {
     asset.skip && "Skipped",
     !asset.hasRaw && "No RAW",
     hdr && !hdrScreen.value && "SDR screen",
+    hdr?.check && "HDR checked",
   ].filter((t): t is string => typeof t === "string" && t !== "");
-  const trouble = failure ?? (asset.problem ? `Not rendered: ${asset.problem}.` : null);
+  const trouble = failure ?? (asset.problem ? `${asset.problem}.` : null);
 
   return (
     <div class="viewer" data-controls={controls}>
@@ -314,7 +315,7 @@ function Photo({ asset, list }: Props) {
           {trouble && explained && (
             <p class="reason" id="reason">
               <span>{trouble}</span>
-              {asset.hasRaw && !hdr && (
+              {asset.hasRaw && (!hdr || asset.problem) && (
                 <button type="button" class="text" disabled={busy} onClick={() => render(recipe, 0)}>
                   Try again
                 </button>
@@ -337,6 +338,9 @@ function Photo({ asset, list }: Props) {
               >
                 <TriangleAlert />
               </button>
+            )}
+            {hdr && !hdr.check && !busy && !asset.refining && (
+              <button class="text" type="button" onClick={() => render(recipe, 0, true)}>Check HDR</button>
             )}
             {(busy || asset.refining) && <LoaderCircle class="spin" role="status" aria-label="Rendering" />}
           </div>
@@ -381,7 +385,7 @@ function Photo({ asset, list }: Props) {
             </div>
           )}
           <div class="bar-group end">
-            {asset.hasRaw && (
+            {asset.hasRaw && !asset.rawOnly && (
               <button
                 type="button"
                 class="icon latch"
@@ -414,17 +418,17 @@ function Photo({ asset, list }: Props) {
                 <button type="button" aria-pressed={!sdr} onClick={() => (mode.value = "hdr")}>
                   HDR
                 </button>
-                <button type="button" title="Original camera JPEG" aria-pressed={sdr} onClick={() => (mode.value = "sdr")}>
-                  {hdr.recipe.recover > 0 ? "Original" : "SDR"}
+                <button type="button" title={asset.rawOnly ? "Camera preview" : "Original camera JPEG"} aria-pressed={sdr} onClick={() => (mode.value = "sdr")}>
+                  {asset.rawOnly ? "Preview" : hdr.recipe.recover > 0 ? "Original" : "SDR"}
                 </button>
               </div>
             )}
-            {(sdr || latest) && (
+            {(sdr || (latest && !busy)) && (
               <DownloadLink
                 href={sdr ? `${originalUrl(asset)}&download` : `${latest}?download`}
                 label={
                   sdr
-                    ? "Download camera JPEG"
+                    ? asset.rawOnly ? "Download original RAF" : "Download camera JPEG"
                     : settings.value?.format === "jpeg"
                       ? "Download as JPEG"
                       : "Download as HEIF"

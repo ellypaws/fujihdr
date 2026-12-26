@@ -91,6 +91,7 @@ type Bins struct {
 	Width           int        `json:"width"`
 	Height          int        `json:"height"`
 	Bin             int        `json:"bin"`
+	InsetWidth      int        `json:"insetWidth"`
 	InsetLeft       int        `json:"insetLeft"`
 	InsetTop        int        `json:"insetTop"`
 	LeftMargin      int        `json:"leftMargin"`

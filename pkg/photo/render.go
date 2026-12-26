@@ -1,5 +1,4 @@
-// Package photo turns a camera JPEG and its RAW file into a gain-map JPEG whose SDR rendition
-// is the camera JPEG.
+// Package photo develops a RAF into HDR, optionally matching a camera JPEG.
 package photo
 
 import (
@@ -30,7 +29,7 @@ type Recipe struct {
 	// HeadroomStops caps how far above SDR white the HDR rendition may go.
 	HeadroomStops float64 `json:"headroomStops"`
 	// Recover rebuilds the SDR rendition with highlights pulled back into range, from 0, which
-	// keeps the camera JPEG untouched, to 1, which brings everything the sensor held below
+	// keeps a separate camera JPEG untouched, to 1, which brings sensor detail below
 	// white.
 	Recover float64 `json:"recover"`
 	// Detail takes recovered areas from the RAW demosaiced at full resolution. Without it they
@@ -39,10 +38,11 @@ type Recipe struct {
 }
 
 func DefaultRecipe() Recipe {
-	return Recipe{Strength: 0.75, HeadroomStops: 2, Detail: true}
+	return Recipe{Strength: 0.75, HeadroomStops: 2, Recover: 1, Detail: true}
 }
 
-// Develops reports whether rendering the recipe needs the RAW demosaiced.
+// Develops reports whether this recipe needs demosaicing with a camera JPEG.
+// A standalone RAF always needs it.
 func (r Recipe) Develops() bool {
 	return r.Recover > 0 && r.Detail
 }
@@ -61,7 +61,7 @@ func (r Recipe) Validate() error {
 	return nil
 }
 
-// Analysis is everything measured from one RAW and JPEG pair that does not depend on the recipe.
+// Analysis holds measurements shared by every recipe for a photo.
 type Analysis struct {
 	JPEG string `json:"-"`
 	RAF  string `json:"-"`
@@ -82,10 +82,12 @@ type Analysis struct {
 
 	jw, jh int
 	// raw is the RAW aligned to the JPEG's blocks: linear sRGB and the clipped fraction.
-	raw    raster
-	rawLum []float32
-	resp   *response
-	warp   warp
+	raw        raster
+	rawLum     []float32
+	resp       *response
+	warp       warp
+	whiteStops float64
+	custom     *look
 
 	// developing serializes the demosaic, and fine holds its result until Trim.
 	developing sync.Mutex
@@ -96,8 +98,12 @@ type Analysis struct {
 // and transfer curve through the whole pipeline.
 var ErrColorSpace = errors.New("the camera JPEG is not sRGB, which is the only color space handled so far")
 
-// Analyze reads a pair, registers the RAW against the JPEG and measures the camera's tone curve.
+// Analyze uses the embedded preview for calibration when there is no separate JPEG.
 func Analyze(ctx context.Context, w worker.Worker, raf, jpegPath, scratch string) (*Analysis, error) {
+	if jpegPath == "" {
+		jpegPath = raf
+	}
+	standalone := raf == jpegPath
 	tags, err := readJPEGTags(jpegPath)
 	if err != nil {
 		return nil, err
@@ -108,7 +114,11 @@ func Analyze(ctx context.Context, w worker.Worker, raf, jpegPath, scratch string
 	var s *sdr
 	var jpegErr error
 	var wg sync.WaitGroup
-	wg.Go(func() { s, jpegErr = loadSDR(jpegPath, blockSize) })
+	n := blockSize
+	if standalone {
+		n = 2
+	}
+	wg.Go(func() { s, jpegErr = loadSDR(jpegPath, n) })
 	bins, err := w.Bin(ctx, raf, scratch, blockSize)
 	wg.Wait()
 	if err != nil {
@@ -118,12 +128,25 @@ func Analyze(ctx context.Context, w worker.Worker, raf, jpegPath, scratch string
 		return nil, jpegErr
 	}
 	a := &Analysis{JPEG: jpegPath, RAF: raf, Width: s.FullW, Height: s.FullH, Camera: bins, jw: s.RGB.W, jh: s.RGB.H}
-	jpegLum := lumaPlane(s.RGB)
+	var jpegLum []float32
+	if standalone {
+		a.Width, a.Height, jpegLum, s.Clip = s.sensorGrid(bins)
+		a.jw, a.jh = a.Width/blockSize, a.Height/blockSize
+		if a.jw < 2 || a.jh < 2 {
+			return nil, errAlignment
+		}
+	} else {
+		jpegLum = lumaPlane(s.RGB)
+	}
 
 	rawLum := make([]float32, bins.Width*bins.Height)
 	m := bins.CamToSRGB
+	white := [3]float32{float32(bins.WB[0]), float32(bins.WB[1]), float32(bins.WB[2])}
 	for i := range rawLum {
 		p := bins.Pix[i*4:]
+		if p[3] > 0 {
+			restoreChannels(p, white)
+		}
 		r := float32(m[0])*p[0] + float32(m[1])*p[1] + float32(m[2])*p[2]
 		g := float32(m[3])*p[0] + float32(m[4])*p[1] + float32(m[5])*p[2]
 		b := float32(m[6])*p[0] + float32(m[7])*p[1] + float32(m[8])*p[2]
@@ -142,9 +165,13 @@ func Analyze(ctx context.Context, w worker.Worker, raf, jpegPath, scratch string
 	a.rawLum = lumaPlane(aligned)
 	rawClip := make([]float32, a.jw*a.jh)
 	var clippedRAW, clippedJPEG float64
+	var bright [513]int
 	for i := range rawClip {
 		rawClip[i] = aligned.Pix[i*4+3]
 		clippedRAW += float64(rawClip[i])
+		if v := a.rawLum[i]; v > 1 {
+			bright[min(int((v-1)*256+0.5), len(bright)-1)]++
+		}
 		clippedJPEG += float64(s.Clip[i])
 	}
 	a.ClippedRAW = clippedRAW / float64(len(rawClip))
@@ -155,7 +182,17 @@ func Analyze(ctx context.Context, w worker.Worker, raf, jpegPath, scratch string
 		return a, err
 	}
 	a.ToneSpread = a.resp.spread
-	a.SceneHeadroom = rawSaturation - a.resp.inverse(math.Log2(0.95))
+	// Extend the shoulder above green saturation only when there is
+	// measured signal there. A few hot pixels must not move the white point.
+	var count int
+	for i := len(bright) - 1; i > 0; i-- {
+		count += bright[i]
+		if count > len(rawClip)/10000 {
+			a.whiteStops = min(math.Log2(1+float64(i)/256), toneMax)
+			break
+		}
+	}
+	a.SceneHeadroom = a.whiteStops - a.resp.inverse(math.Log2(0.95))
 	return a, nil
 }
 
@@ -184,9 +221,9 @@ func (a *Analysis) Render(ctx context.Context, w worker.Worker, recipe Recipe, o
 		return res, ErrNoHighlights
 	}
 	base := a.JPEG
-	if recipe.Recover > 0 {
+	if a.JPEG == a.RAF || recipe.Recover > 0 {
 		var fine *detail
-		if recipe.Detail {
+		if a.JPEG == a.RAF || recipe.Detail {
 			var err error
 			if fine, err = a.develop(ctx, w, scratch); err != nil {
 				return res, err

@@ -3,12 +3,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { CSSProperties, RefObject, TargetedFocusEvent, TargetedMouseEvent } from "preact";
 import { signal } from "@preact/signals";
-import { Check, FolderPlus, FolderSearch, Layers } from "lucide-preact";
+import { Check, FolderPlus, FolderSearch, Layers, Power } from "lucide-preact";
 import { albumsOf, foldersOf, formatDay, wanted, type Album } from "./albums.ts";
 import { LinkButton, ThemeButton } from "./Controls.tsx";
 import { FolderBrowser, LibraryDialog } from "./FolderBrowser.tsx";
+import { PreferencesButton } from "./Preferences.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
 import { Pile } from "./Pile.tsx";
+import { SubjectTagging } from "./SubjectTagging.tsx";
 import { PlaceButton } from "./Places.tsx";
 import { act, QueueButton } from "./Queue.tsx";
 import Counter from "./components/Counter/Counter.tsx";
@@ -16,6 +18,8 @@ import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
 import { useDragScroll } from "./dragScroll.ts";
 import {
   addLibraryFolder,
+  call,
+  canQuit,
   dayPath,
   desktop,
   enqueue,
@@ -23,15 +27,27 @@ import {
   landscape,
   lastDay,
   libraryFolders,
+  libraryName,
   modalOpen,
   navigate,
   queueOpen,
   scope,
   sortBy,
+  stopped,
   subject,
 } from "./state.ts";
 import { morph, tile } from "./transition.ts";
 import { thumbUrl, type Asset } from "./types.ts";
+
+async function quit(): Promise<void> {
+  if (!confirm("Quit FujiHDR? Sharing and work in progress will stop.")) return;
+  try {
+    await call("/api/v1/quit", { method: "POST" });
+    stopped.value = true;
+  } catch {
+    alert("Could not reach FujiHDR. Check whether it is still running.");
+  }
+}
 
 /** Space between albums, as a share of an album's width. */
 const GAP = 0.16;
@@ -300,7 +316,7 @@ export function Shelf({ all, visible }: Props) {
           </>
         ) : (
           <>
-            <h1>FujiHDR</h1>
+            <h1 title={libraryName.value}>{libraryName.value && libraryName.value !== "My photos" ? libraryName.value : "FujiHDR"}</h1>
             <span class="count total">{list.length === 1 ? "1 item" : `${list.length} items`}</span>
             <span class="spacer" />
             {list.some(wanted) && (
@@ -324,6 +340,12 @@ export function Shelf({ all, visible }: Props) {
             {desktop.value && <PhoneButton />}
             <LinkButton />
             <ThemeButton />
+            {canQuit.value && <PreferencesButton />}
+            {canQuit.value && (
+              <button type="button" class="icon" aria-label="Quit FujiHDR" title="Quit FujiHDR" onClick={quit}>
+                <Power />
+              </button>
+            )}
           </>
         )}
       </header>
@@ -358,7 +380,7 @@ export function Shelf({ all, visible }: Props) {
             feature(null);
           }}>
             <option value="all">All media</option>
-            <option value="pairs">RAW pairs</option>
+            <option value="pairs">RAW photos</option>
             {indexed && <option value="animals">Animals</option>}
             {indexed && <option value="people">People</option>}
           </select>
@@ -377,6 +399,7 @@ export function Shelf({ all, visible }: Props) {
             if (hidePeople.value && subject.value === "people") subject.value = "all";
             feature(null);
           }} /> Hide people</label>}
+          <SubjectTagging hasUntagged={all.some((a) => !a.video && !a.subjects)} />
           {unavailable > 0 && (
             <span role="status">{unavailable === 1 ? "1 folder unavailable" : `${unavailable} folders unavailable`}</span>
           )}

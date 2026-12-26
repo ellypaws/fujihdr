@@ -91,16 +91,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	srv, err := server.New(ctx, server.Config{
-		Libraries: libraries, Data: *data, Export: *export, Port: *port, Listen: listen, OpenBrowser: !*headless,
+	flags := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { flags[f.Name] = true })
+	err = server.Serve(ctx, server.Config{
+		Libraries: libraries, Data: *data, Export: *export, Port: *port, Listen: listen, OpenBrowser: !*headless, Quit: stop,
 		TailscaleHTTPS: *tailscaleHTTPS, Funnel: *funnel, Insecure: *insecure, Web: web, Worker: w,
-	})
+	}, flags)
 	if err != nil {
-		slog.Error("start", "err", err)
-		os.Exit(1)
-	}
-	slog.Info("fujihdr", "url", srv.URL(), "library", srv.Library())
-	if err := srv.Run(ctx); err != nil {
 		slog.Error("serve", "err", err)
 		os.Exit(1)
 	}

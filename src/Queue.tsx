@@ -248,6 +248,10 @@ export function QueuePanel({ covered, visible }: { covered: boolean; visible: As
                 ))}
               </div>
             </div>
+            <label class="verify-export">
+              <input type="checkbox" checked={chosen.verify} onChange={(e) => change({ verify: e.currentTarget.checked })} />
+              Check HDR before export
+            </label>
             <label class="slide">
               <span>Jobs</span>
               <input

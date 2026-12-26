@@ -416,6 +416,9 @@ func (s *Server) funnelAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) startFunnel() error {
+	if s.cfg.Listen.IsLoopback() {
+		return errors.New("Choose a network in Sharing settings before starting a public link.")
+	}
 	if s.cfg.Insecure {
 		return errors.New("public sharing requires pairing")
 	}
@@ -546,6 +549,8 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 	funnel := s.funnel
 	s.mu.Unlock()
 	switch {
+	case s.cfg.Listen.IsLoopback():
+		funnel = funnelStatus{State: "unavailable", Error: "Open Settings and choose a network under Sharing."}
 	case s.cfg.Insecure:
 		funnel = funnelStatus{State: "unavailable", Error: "Public sharing requires pairing."}
 	case funnel.State == "" || funnel.State == "off":

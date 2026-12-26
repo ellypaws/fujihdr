@@ -42,12 +42,23 @@ jobs:
         if: runner.os == 'Windows'
         with:
           version: "0.15.2"
-      - name: Install Ninja on Linux
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          install: >-
+            git make autoconf automake libtool
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+      - name: Install native build tools on Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - name: Ensure Ninja is available on macOS
+        run: sudo apt-get update && sudo apt-get install -y ninja-build nasm autoconf automake libtool pkg-config
+      - name: Install native build tools on macOS
         if: runner.os == 'macOS'
-        run: command -v ninja || brew install ninja
+        run: brew install ninja autoconf automake libtool pkgconf
 
       - run: bun install --frozen-lockfile
       - run: go mod download
@@ -56,19 +67,58 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: bun run native
+      - name: Build FFmpeg and ffprobe on Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/build-video.sh
+      - name: Build FFmpeg and ffprobe on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/build-video.sh
       - name: Package binaries, notices and source
         shell: pwsh
         run: ./scripts/package.ps1
-      - name: Run both executables from the extracted package
+      - name: Verify executables from the extracted package
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $dir = Join-Path $env:RUNNER_TEMP 'FujiHDR'
-          [IO.Compression.ZipFile]::ExtractToDirectory("$PWD/bin/FujiHDR-${{ matrix.target }}.zip", $dir)
+          $archive = "$PWD/bin/FujiHDR-${{ matrix.target }}.zip"
+          if ($IsWindows) { Expand-Archive -LiteralPath $archive -DestinationPath $dir }
+          else { unzip -q $archive -d $dir }
+          if ($IsMacOS) {
+            plutil -lint "$dir/FujiHDR.app/Contents/Info.plist"
+            $dir = Join-Path $dir 'FujiHDR.app/Contents/MacOS'
+          }
           Set-Location -LiteralPath $dir
           $suffix = if ($IsWindows) { '.exe' } else { '' }
+          if ($IsLinux -and (readelf -h ./fujihdr | Out-String) -notmatch 'Type:\s+EXEC') {
+            throw 'The Linux file manager needs an executable ELF binary.'
+          }
           & "./fujihdr$suffix" -help
           & "./image-worker$suffix" capabilities
+          $movie = "$env:RUNNER_TEMP/fujihdr-video.webm"
+          $hlg = 'setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc,zscale=w=64:h=36,format=yuv420p10le'
+          & "./ffmpeg$suffix" -v error -f lavfi -i 'testsrc2=s=128x72:r=4' -f lavfi -i 'anullsrc=r=48000' -t 1 -vf $hlg -c:v libvpx-vp9 -c:a libopus $movie
+          $probe = & "./ffprobe$suffix" -v error -show_entries stream=codec_name,pix_fmt,color_transfer -of json $movie | ConvertFrom-Json
+          if ($probe.streams[0].codec_name -ne 'vp9' -or $probe.streams[0].pix_fmt -ne 'yuv420p10le' -or
+              $probe.streams[0].color_transfer -ne 'arib-std-b67' -or $probe.streams[1].codec_name -ne 'opus') {
+            throw 'The bundled video tools did not preserve the expected codecs and HLG signaling.'
+          }
+          $toneMap = 'scale=64:64:force_original_aspect_ratio=decrease,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable,zscale=t=bt709:m=bt709:r=full,format=yuvj420p'
+          & "./ffmpeg$suffix" -v error -i $movie -frames:v 1 -vf $toneMap -q:v 3 "$env:RUNNER_TEMP/fujihdr-poster.jpg"
+          & "./ffmpeg$suffix" -v error -i $movie -c:v copy -c:a aac "$env:RUNNER_TEMP/fujihdr-video.mp4"
+          $state = Join-Path $env:RUNNER_TEMP 'fujihdr-smoke'
+          New-Item -ItemType Directory -Path "$state/library" -Force | Out-Null
+          $app = Start-Process -FilePath "$dir/fujihdr$suffix" -ArgumentList @(
+            '-headless', '-listen', '127.0.0.1', '-port', '32117',
+            '-data', "`"$state/data`"", '-export', "`"$state/export`"", '-library', "`"$state/library`""
+          ) -PassThru
+          try {
+            curl --fail --silent --show-error --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 --output "$state/index.html" http://127.0.0.1:32117/
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: bin/FujiHDR-${{ matrix.target }}.zip

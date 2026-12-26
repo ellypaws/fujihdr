@@ -14,6 +14,7 @@ import type {
   ServerMessage,
   Settings,
   Snapshot,
+  SubjectProgress,
   View,
 } from "./types.ts";
 import { NO_PLACE } from "./types.ts";
@@ -120,6 +121,7 @@ effect(() => {
 export const scope = signal(read("libraryFolder") ?? "");
 export const sortBy = signal("capture");
 export const subject = signal("all");
+export const subjectProgress = signal<SubjectProgress | undefined>(undefined);
 export const hidePeople = signal(false);
 effect(() => write("libraryFolder", scope.value));
 export const showNames = signal(read("showNames") === "on");
@@ -128,6 +130,10 @@ export const denseGrid = signal(read("dense") === "on");
 effect(() => write("dense", denseGrid.value ? "on" : "off"));
 export const loadProblem = signal("");
 /** True in the browser on the computer running the server, null until the server has said. */
+export const libraryName = signal("");
+export const canQuit = signal(false);
+export const sharingSettings = signal(location.hash === "#sharing");
+export const stopped = signal(false);
 export const desktop = signal<boolean | null>(null);
 export const insecure = signal(false);
 export const mode = signal<Mode>("hdr");
@@ -224,12 +230,15 @@ export const loadSnapshot = async (): Promise<void> => {
     batch(() => {
       loadProblem.value = "";
       assets.value = snap.assets;
+      subjectProgress.value = snap.subjectProgress;
       libraryFolders.value = snap.libraryFolders;
       queue.value = snap.queue;
       settings.value = snap.settings;
       maxConcurrency.value = snap.maxConcurrency;
       geotags.value = snap.geotags;
       desktop.value = snap.desktop;
+      canQuit.value = snap.canQuit;
+      libraryName.value = snap.libraryName ?? "";
       insecure.value = snap.insecure;
       if (unanswered > 0 || snap.view.rev < held.rev) return;
       held = snap.view;
@@ -395,6 +404,9 @@ const receive = (m: ServerMessage): void => {
     case "geotags":
       geotags.value = m.geotags;
       break;
+    case "subjects":
+      subjectProgress.value = m.subjects;
+      break;
     case "library.changed":
       void loadSnapshot();
       break;
@@ -402,6 +414,7 @@ const receive = (m: ServerMessage): void => {
 };
 
 export const connect = (): void => {
+  if (stopped.value) return;
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${scheme}://${location.host}/api/v1/ws`);
   socket = ws;
@@ -420,6 +433,10 @@ export const connect = (): void => {
   };
   ws.onclose = () => {
     if (socket === ws) {
+      if (desktop.value === false) {
+        assets.value = null;
+        loadProblem.value = "Connection closed. Reconnect to the computer or pair with the open library.";
+      }
       socket = undefined;
       connected.value = false;
     }

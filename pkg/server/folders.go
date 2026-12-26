@@ -61,7 +61,11 @@ func (s *Server) folders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Path == "" {
-		reply(w, folderListing{Entries: drives()})
+		locations := drives()
+		if home, err := os.UserHomeDir(); err == nil {
+			locations = append(locations, folderEntry{Name: "Home", Path: home})
+		}
+		reply(w, folderListing{Entries: locations})
 		return
 	}
 	if !filepath.IsAbs(req.Path) {
@@ -138,12 +142,17 @@ func (s *Server) changeLibraryFolder(w http.ResponseWriter, r *http.Request) {
 	defer s.scanning.Unlock()
 	s.mu.Lock()
 	current := s.libraryPaths
+	export := s.settings.Folder
 	s.mu.Unlock()
 	next := slices.Clone(current)
 	if r.Method == http.MethodPost {
 		info, err := os.Stat(root)
 		if err != nil || !info.IsDir() {
 			fail(w, http.StatusBadRequest, "that folder cannot be opened")
+			return
+		}
+		if other, e := os.Stat(export); e == nil && os.SameFile(info, other) {
+			fail(w, 409, "Choose a photo folder different from the export folder.")
 			return
 		}
 		for _, path := range current {

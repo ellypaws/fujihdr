@@ -12,8 +12,9 @@ if($arch -eq 'amd64'){$arch='x64'}
 if($platform -eq 'darwin'){$platform='macos'}
 $suffix=if($IsWindows){'.exe'}else{''}
 $package="FujiHDR-$platform-$arch"
-function Add-PackageFile($zip,$src,$dest){
- [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Resolve-Path -LiteralPath $src).Path,$dest,[IO.Compression.CompressionLevel]::Optimal)
+function Add-PackageFile($zip,$src,$dest,[switch]$Executable){
+ $entry=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Resolve-Path -LiteralPath $src).Path,$dest,[IO.Compression.CompressionLevel]::Optimal)
+ if($Executable -and -not $IsWindows){$entry.ExternalAttributes=0x81ED -shl 16}
 }
 function Open-Package($name) {
  $file=[IO.File]::Create("$root/bin/$name.zip")
@@ -24,7 +25,7 @@ $files=git ls-files --cached
 $src=Open-Package 'FujiHDR-source'
 try {
  foreach($f in $files) {
-  if($f -notin $docs -and ($f -notmatch '^((cmd|pkg|src|native|scripts|notices)/.+|\.github/workflows/ci\.yml|\.gitignore|README.md|package.json|tsconfig.json|bun.lock|go.mod|go.sum|embed.go)$' -or $f -match '\.(jpg|raf|jpeg|png|mp4|tsbuildinfo|pem|key|env|zip|exe|log)$')){throw "unexpected file $f"}
+  if($f -notin $docs -and ($f -notmatch '^((cmd|pkg|src|native|scripts|notices)/.+|\.github/workflows/ci\.yml|\.gitattributes|\.gitignore|README.md|BUILD.md|package.json|tsconfig.json|bun.lock|go.mod|go.sum|embed.go)$' -or $f -match '\.(jpg|raf|jpeg|png|mp4|tsbuildinfo|pem|key|env|zip|exe|log)$')){throw "unexpected file $f"}
   Add-PackageFile $src $f $f
  }
 }finally{$src.Dispose()}
@@ -45,8 +46,27 @@ $third=@{
 foreach($lib in 'preact','@preact/signals','@preact/signals-core','leaflet','lucide-preact'){$third[$lib.Replace('/','-')]="node_modules/$lib/LICENSE"}
 $zip=Open-Package $package
 try {
- foreach($exe in "fujihdr$suffix","image-worker$suffix"){Add-PackageFile $zip "bin/$exe" $exe}
- foreach($name in 'README.md','scripts/subjects.py','notices/T3-Code.txt','notices/React-Bits.md'){Add-PackageFile $zip $name $name}
+ $programs=if($IsMacOS){'FujiHDR.app/Contents/MacOS/'}else{''}
+ if($IsMacOS){Add-PackageFile $zip 'scripts/FujiHDR-Info.plist' 'FujiHDR.app/Contents/Info.plist'}
+ foreach($exe in "fujihdr$suffix","image-worker$suffix"){Add-PackageFile $zip "bin/$exe" "$programs$exe" -Executable}
+ $video='.toolchain/video'
+ foreach($exe in "ffmpeg$suffix","ffprobe$suffix"){
+  Add-PackageFile $zip "$video/install/bin/$exe" "$programs$exe" -Executable
+ }
+ Add-PackageFile $zip 'notices/FFmpeg.md' 'notices/FFmpeg.md'
+ Add-PackageFile $zip "$video/ffmpeg/COPYING.GPLv3" 'notices/video/FFmpeg-GPLv3.txt'
+ Add-PackageFile $zip "$video/ffmpeg/LICENSE.md" 'notices/video/FFmpeg-LICENSE.md'
+ Add-PackageFile $zip "$video/libvpx/LICENSE" 'notices/video/libvpx.txt'
+ Add-PackageFile $zip "$video/libvpx/PATENTS" 'notices/video/libvpx-PATENTS.txt'
+ Add-PackageFile $zip "$video/opus/COPYING" 'notices/video/Opus.txt'
+ Add-PackageFile $zip "$video/opus/LICENSE_PLEASE_READ.txt" 'notices/video/Opus-IPR.txt'
+ Add-PackageFile $zip "$video/zimg/COPYING" 'notices/video/zimg.txt'
+ Add-PackageFile $zip 'scripts/build-video.sh' 'source/video/build-video.sh'
+ Add-PackageFile $zip "$video/ffmpeg-build/config.h" 'source/video/ffmpeg-config.h'
+ foreach($lib in 'ffmpeg','libvpx','opus','zimg'){
+  Add-PackageFile $zip "$video/$lib-source.tar.gz" "source/video/$lib-source.tar.gz"
+ }
+ foreach($name in 'README.md','notices/T3-Code.txt','notices/React-Bits.md'){Add-PackageFile $zip $name $name}
  foreach($doc in $docs){Add-PackageFile $zip $doc $doc}
  foreach($e in $third.GetEnumerator()){Add-PackageFile $zip $e.Value "notices/$($e.Key).txt"}
  Add-PackageFile $zip 'bin/FujiHDR-source.zip' 'source/FujiHDR-source.zip'
@@ -60,7 +80,7 @@ try {
 foreach($p in "bin/$package.zip",'bin/FujiHDR-source.zip'){
  $check=[IO.Compression.ZipFile]::OpenRead((Resolve-Path $p))
  try {
-  $bad=$check.Entries | Where-Object { $_.FullName -match '(^|/)(\.git|\.agents|data|picks.json|\.env|catalog.json|DSCF[0-9]+\.)' -and $_.FullName -notmatch '^source/(libheif|LibRaw)/' -and $_.FullName -notin '.gitignore','.github/workflows/ci.yml' }
+  $bad=$check.Entries | Where-Object { $_.FullName -match '(^|/)(\.git|\.agents|data|picks.json|\.env|catalog.json|DSCF[0-9]+\.)' -and $_.FullName -notmatch '^source/(libheif|LibRaw)/' -and $_.FullName -notin '.gitattributes','.gitignore','.github/workflows/ci.yml' }
   if($bad){throw $bad.FullName}
   "$p $($check.Entries.Count) entries, $((Get-Item $p).Length) bytes"
  }finally{$check.Dispose()}

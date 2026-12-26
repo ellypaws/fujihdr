@@ -14,7 +14,8 @@ type detail struct {
 	// pix holds white-balanced camera RGB, three little-endian uint16 per photosite.
 	pix []byte
 	// m takes stored values to linear sRGB where 1 is sensor saturation in green.
-	m [9]float32
+	m     [9]float32
+	white [3]float32
 }
 
 // develop returns the demosaiced RAW, making it on first use, which takes several seconds.
@@ -34,6 +35,9 @@ func (a *Analysis) develop(ctx context.Context, w worker.Worker, scratch string)
 	d := &detail{w: dev.Width, h: dev.Height, pix: dev.Pix}
 	for i, v := range a.Camera.CamToSRGB {
 		d.m[i] = float32(v / dev.GreenWhite)
+	}
+	for i, v := range a.Camera.WB {
+		d.white[i] = float32(v * dev.GreenWhite)
 	}
 	a.fine.Store(d)
 	return d, nil
@@ -84,10 +88,41 @@ func (d *detail) at(x, y float32) [3]float32 {
 	for c := range sum {
 		sum[c] = min(max(sum[c], lo[c]), hi[c])
 	}
+	restoreChannels(sum[:], d.white)
 	return [3]float32{
 		d.m[0]*sum[0] + d.m[1]*sum[1] + d.m[2]*sum[2],
 		d.m[3]*sum[0] + d.m[4]*sum[1] + d.m[5]*sum[2],
 		d.m[6]*sum[0] + d.m[7]*sum[1] + d.m[8]*sum[2],
+	}
+}
+
+// Green can saturate while the other white-balanced channels still measure
+// changes in light. As in the X-T4 recovery path, use only surviving samples
+// to estimate missing brightness, never lowering a saturated measurement.
+// Taper confidence near each channel's own ceiling to avoid a hard contour.
+func restoreChannels(rgb []float32, white [3]float32) {
+	if rgb[0] < 0.97*white[0] && rgb[1] < 0.97*white[1] && rgb[2] < 0.97*white[2] {
+		return
+	}
+	var lost [3]float32
+	var sum, n float32
+	for k, w := range white {
+		if w <= 0 {
+			return
+		}
+		lost[k] = min(max((rgb[k]/w-0.97)/0.025, 0), 1)
+		sum += rgb[k] * (1 - lost[k])
+		n += 1 - lost[k]
+	}
+	if n == 0 {
+		// No unsaturated sample remains. Keep this region neutral at white.
+		rgb[0] = max(white[0], white[1], white[2])
+		rgb[1], rgb[2] = rgb[0], rgb[0]
+		return
+	}
+	level := sum / n
+	for k, v := range lost {
+		rgb[k] += v * max(level-rgb[k], 0)
 	}
 }
 

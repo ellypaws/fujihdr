@@ -1,12 +1,8 @@
 package photo
 
 import (
-	"bufio"
-	"fmt"
 	"image"
 	"image/color"
-	"image/jpeg"
-	"os"
 )
 
 // Thumbnail decodes a camera JPEG to an upright image whose long side is at most maxSide pixels.
@@ -15,18 +11,9 @@ func Thumbnail(path string, maxSide int) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(path)
+	ycc, err := decodeJPEG(path)
 	if err != nil {
 		return nil, err
-	}
-	defer f.Close()
-	img, err := jpeg.Decode(bufio.NewReaderSize(f, 1<<20))
-	if err != nil {
-		return nil, fmt.Errorf("decode jpeg: %w", err)
-	}
-	ycc, ok := img.(*image.YCbCr)
-	if !ok {
-		return nil, fmt.Errorf("unsupported jpeg pixel layout %T", img)
 	}
 	b := ycc.Bounds()
 	n := max((max(b.Dx(), b.Dy())+maxSide-1)/maxSide, 1)
