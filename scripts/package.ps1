@@ -6,6 +6,12 @@ Set-Location -LiteralPath $root
 if(git status --porcelain){throw 'Build from a clean checkout before packaging.'}
 $mod=go env GOMODCACHE
 $goroot=go env GOROOT
+$platform=go env GOOS
+$arch=go env GOARCH
+if($arch -eq 'amd64'){$arch='x64'}
+if($platform -eq 'darwin'){$platform='macos'}
+$suffix=if($IsWindows){'.exe'}else{''}
+$package="FujiHDR-$platform-$arch"
 function Add-PackageFile($zip,$src,$dest){
  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Resolve-Path -LiteralPath $src).Path,$dest,[IO.Compression.CompressionLevel]::Optimal)
 }
@@ -17,7 +23,7 @@ $files=git ls-files --cached
 $src=Open-Package 'FujiHDR-source'
 try {
  foreach($f in $files) {
-  if($f -notmatch '^((cmd|pkg|src|native|scripts|notices)/.+|\.gitignore|README.md|package.json|tsconfig.json|bun.lock|go.mod|go.sum|embed.go)$' -or $f -match '\.(jpg|raf|jpeg|png|mp4|tsbuildinfo|pem|key|env|zip|exe|log)$'){throw "unexpected file $f"}
+  if($f -notmatch '^((cmd|pkg|src|native|scripts|notices)/.+|\.github/workflows/ci\.yml|\.gitignore|README.md|package.json|tsconfig.json|bun.lock|go.mod|go.sum|embed.go)$' -or $f -match '\.(jpg|raf|jpeg|png|mp4|tsbuildinfo|pem|key|env|zip|exe|log)$'){throw "unexpected file $f"}
   Add-PackageFile $src $f $f
  }
 }finally{$src.Dispose()}
@@ -36,9 +42,9 @@ $third=@{
  'image-io'='.toolchain/src/libultrahdr/third_party/image_io/LICENSE'
 }
 foreach($lib in 'preact','@preact/signals','@preact/signals-core','leaflet','lucide-preact'){$third[$lib.Replace('/','-')]="node_modules/$lib/LICENSE"}
-$zip=Open-Package 'FujiHDR-windows-x64'
+$zip=Open-Package $package
 try {
- foreach($exe in 'fujihdr.exe','image-worker.exe'){Add-PackageFile $zip "bin/$exe" $exe}
+ foreach($exe in "fujihdr$suffix","image-worker$suffix"){Add-PackageFile $zip "bin/$exe" $exe}
  foreach($name in 'README.md','scripts/subjects.py','notices/T3-Code.txt','notices/React-Bits.md'){Add-PackageFile $zip $name $name}
  foreach($e in $third.GetEnumerator()){Add-PackageFile $zip $e.Value "notices/$($e.Key).txt"}
  Add-PackageFile $zip 'bin/FujiHDR-source.zip' 'source/FujiHDR-source.zip'
@@ -49,10 +55,10 @@ try {
   }
  }
 }finally{$zip.Dispose()}
-foreach($p in 'bin/FujiHDR-windows-x64.zip','bin/FujiHDR-source.zip'){
+foreach($p in "bin/$package.zip",'bin/FujiHDR-source.zip'){
  $check=[IO.Compression.ZipFile]::OpenRead((Resolve-Path $p))
  try {
-  $bad=$check.Entries | Where-Object { $_.FullName -match '(^|/)(\.git|\.agents|data|picks.json|\.env|catalog.json|DSCF[0-9]+\.)' -and $_.FullName -notmatch '^source/(libheif|LibRaw)/' -and $_.FullName -ne '.gitignore' }
+  $bad=$check.Entries | Where-Object { $_.FullName -match '(^|/)(\.git|\.agents|data|picks.json|\.env|catalog.json|DSCF[0-9]+\.)' -and $_.FullName -notmatch '^source/(libheif|LibRaw)/' -and $_.FullName -notin '.gitignore','.github/workflows/ci.yml' }
   if($bad){throw $bad.FullName}
   "$p $($check.Entries.Count) entries, $((Get-Item $p).Length) bytes"
  }finally{$check.Dispose()}

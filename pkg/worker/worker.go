@@ -1,4 +1,4 @@
-// Package worker runs image-worker.exe, the native process that reads RAW files with LibRaw
+// Package worker runs image-worker, the native process that reads RAW files with LibRaw
 // and writes and reads gain-map JPEGs with libultrahdr.
 package worker
 
@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -21,9 +22,12 @@ type Worker struct {
 	path string
 }
 
-// Find locates image-worker.exe beside the running executable or under bin in the working directory.
+// Find locates image-worker beside the running executable or under bin in the working directory.
 func Find() (Worker, error) {
-	const name = "image-worker.exe"
+	name := "image-worker"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
 	var dirs []string
 	if exe, err := os.Executable(); err == nil {
 		dirs = append(dirs, filepath.Dir(exe))

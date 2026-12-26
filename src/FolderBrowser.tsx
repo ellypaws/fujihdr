@@ -3,7 +3,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { TargetedKeyboardEvent } from "preact";
-import { ArrowRight, ArrowUp, Folder, FolderPlus, HardDrive, LoaderCircle, X } from "lucide-preact";
+import { ArrowRight, ArrowUp, ChevronRight, Folder, FolderPlus, HardDrive, LoaderCircle, X } from "lucide-preact";
 import { asDirectory, browsePath, filterEntries, sortEntries, tabCompletion } from "./folders.ts";
 import { addLibraryFolder, ApiError, libraryFolders, listFolders, removeLibraryFolder } from "./state.ts";
 import type { FolderListing } from "./types.ts";
@@ -18,7 +18,6 @@ type Props = {
   folder: string;
   /** True when a folder that does not exist yet may be chosen, to be made. */
   creates?: boolean;
-  note?: string;
   chooseLabel?: string;
   /** Resolves once the folder is taken. A rejection is shown and the browser stays open. */
   onChoose: (folder: string) => Promise<void>;
@@ -27,7 +26,7 @@ type Props = {
 
 const reason = (err: unknown): string => (err instanceof ApiError ? err.message : "The server did not answer.");
 
-export function FolderBrowser({ title, folder, creates = false, note, chooseLabel = "Choose folder", onChoose, onClose }: Props) {
+export function FolderBrowser({ title, folder, creates = false, chooseLabel = "Choose folder", onChoose, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
@@ -152,12 +151,6 @@ export function FolderBrowser({ title, folder, creates = false, note, chooseLabe
       onClose={onClose}
       onClick={(e) => e.target === e.currentTarget && dialog.current?.close()}
     >
-      <header>
-        <h2>{title}</h2>
-        <button type="button" class="icon" aria-label="Close" onClick={() => dialog.current?.close()}>
-          <X />
-        </button>
-      </header>
       <div class="folder-navigation">
         <button type="button" class="icon" aria-label="Locations" title="Locations"
           disabled={query === "" || busy} onClick={() => go("")}
@@ -182,7 +175,7 @@ export function FolderBrowser({ title, folder, creates = false, note, chooseLabe
           autofocus
           autocomplete="off"
           spellcheck={false}
-          placeholder="Enter a folder path"
+          placeholder={title}
           disabled={busy}
           value={query}
           onInput={(e) => {
@@ -192,26 +185,36 @@ export function FolderBrowser({ title, folder, creates = false, note, chooseLabe
           }}
           onKeyDown={onKeyDown}
         />
-        <button type="button" class="icon" aria-label="Open path" title="Open path"
-          disabled={!directory || !browse.filter || busy} onClick={() => enter(exact?.path ?? query)}
-        >
-          <ArrowRight />
+        {browse.filter && directory && (
+          <button type="button" class="icon" aria-label="Open path" title="Open path"
+            disabled={busy} onClick={() => enter(exact?.path ?? query)}
+          >
+            <ArrowRight />
+          </button>
+        )}
+        <button type="button" class="icon" aria-label="Close" title="Close" onClick={() => dialog.current?.close()}>
+          <X />
         </button>
       </div>
       <div class="folders" aria-busy={!current}>
-        <ul id={listId} role="listbox" aria-label="Folders">
+        <ul key={directory} id={listId} role="listbox" aria-label="Folders">
           {visible.map((entry, i) => (
             <li
               key={entry.path}
               id={`${listId}-${i}`}
               role="option"
               aria-selected={i === active}
+              title={entry.path}
+              onPointerMove={(e) => {
+                if (e.pointerType === "mouse" && active !== i) setHighlight(i);
+              }}
               // Keeps the caret in the path while a folder is entered.
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => !busy && enter(entry.path)}
             >
               {directory === "" ? <HardDrive /> : <Folder />}
               <span>{entry.name}</span>
+              <ChevronRight aria-hidden="true" />
             </li>
           ))}
         </ul>
@@ -224,10 +227,15 @@ export function FolderBrowser({ title, folder, creates = false, note, chooseLabe
         )}
       </div>
       <footer>
-        {note && <p class="note">{note}</p>}
+        <span class="folder-keys">
+          <kbd>↑</kbd><kbd>↓</kbd> Navigate
+          <kbd>Enter</kbd> Open
+          <kbd>Tab</kbd> Complete
+        </span>
         <button type="button" class="text" disabled={!canChoose} onClick={choose}>
           {busy && <LoaderCircle class="spin" />}
           {exists || !creates ? chooseLabel : "Create folder"}
+          <kbd>{/Mac/.test(navigator.platform) ? "⌘" : "Ctrl"} Enter</kbd>
         </button>
       </footer>
     </dialog>

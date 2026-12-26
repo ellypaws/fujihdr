@@ -1,71 +1,214 @@
-.folder-navigation {
+.sheet.browser,
+.sheet.library-folders {
+  --inset: 8px;
+  --row: 28px;
+  width: min(576px, calc(100vw - 24px));
+  padding: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--line), 0 12px 40px var(--shadow);
+}
+
+.sheet.browser[open],
+.sheet.library-folders[open] {
   display: flex;
+  flex-direction: column;
+  max-height: min(420px, calc(100dvh - 32px));
+}
+
+.sheet.browser[open] {
+  margin-block: max(16px, 8dvh) auto;
+  max-height: min(420px, 84dvh, 100dvh - 32px);
+}
+
+.browser .folder-navigation,
+.sheet.library-folders header {
+  display: flex;
+  flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  margin: 0;
+  padding: 6px var(--inset);
+  border-bottom: 1px solid var(--line);
+}
+
+.sheet.library-folders header {
+  padding-left: 16px;
 }
 
 .folder-navigation .path-input {
   flex: 1;
   min-width: 0;
-  font-size: 16px;
+  padding-inline: 6px;
+  border: 0;
+  border-radius: 0;
+  font-size: 14px;
 }
 
-.folder-navigation .icon {
+.folder-navigation .path-input:focus-visible {
+  outline: none;
+  box-shadow: inset 0 -1px var(--muted);
+}
+
+.folder-navigation .icon,
+.library-folders .icon {
+  width: var(--row);
+  height: var(--row);
+  color: var(--muted);
+}
+
+.browser svg,
+.library-folders svg {
   flex: none;
-  width: 32px;
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.5;
 }
 
-.browser footer {
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-
-.sheet.library-folders {
-  width: min(520px, calc(100vw - 32px));
-}
-
+.folders,
 .library-roots {
-  max-height: 55dvh;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding: 6px;
 }
 
+.folders ul,
+.library-roots {
+  list-style: none;
+  margin: 0;
+  padding: 6px var(--inset);
+}
+
+.folders ul:empty {
+  padding: 0;
+}
+
+.folders li,
 .library-roots li {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
+  gap: 8px;
+  min-height: var(--row);
+  padding: 0 8px;
+  font-size: 13px;
+  border-radius: 5px;
 }
 
+.folders li {
+  cursor: pointer;
+}
+
+.folders li[aria-selected="true"],
+.folders li:active {
+  background: var(--hover);
+}
+
+.folders li svg,
 .library-roots li > svg {
-  width: 16px;
-  flex: none;
   color: var(--muted);
+}
+
+.folders li span,
+.library-roots li bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folders li svg:last-child {
+  margin-left: auto;
+  width: 14px;
+  opacity: 0;
+}
+
+.folders li[aria-selected="true"] svg:last-child {
+  opacity: 1;
+}
+
+.browser .folders .note,
+.sheet.library-folders > .note {
+  margin: 10px 16px;
+}
+
+.library-roots li {
+  padding-block: 4px;
 }
 
 .library-roots li > div {
   display: grid;
   flex: 1;
   min-width: 0;
-  gap: 2px;
-  font-size: 13px;
 }
 
 .library-roots li bdi {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 12px;
   color: var(--muted);
 }
 
+.browser footer,
 .library-folders footer {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  margin-top: 12px;
+  flex: none;
+  padding: 6px var(--inset);
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  border-top: 1px solid var(--line);
+}
+
+.browser .text,
+.library-folders .text {
+  height: var(--row);
+  padding-inline: 9px;
+  font-size: 12px;
+}
+
+.browser footer .text:enabled,
+.library-folders footer .text:enabled {
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+.folder-keys {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.browser kbd {
+  padding: 1px 4px;
+  border-radius: 3px;
+  font: 11px/16px system-ui, sans-serif;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+
+.folder-keys kbd:nth-of-type(n+3) {
+  margin-left: 6px;
+}
+
+@media (max-width: 520px), (pointer: coarse) {
+  .sheet.browser,
+  .sheet.library-folders {
+    --row: 36px;
+  }
+
+  .folder-navigation .path-input {
+    font-size: 16px;
+  }
+
+  .folder-keys,
+  .browser kbd {
+    display: none;
+  }
+
+  .folders li svg:last-child {
+    opacity: 1;
+  }
 }
 
 .shelf-folders {

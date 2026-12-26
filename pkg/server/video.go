@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"fujihdr/pkg/library"
@@ -20,7 +21,10 @@ import (
 // Portable installs can keep FFmpeg beside the app without changing PATH.
 func videoTool(name string) string {
 	if exe, err := os.Executable(); err == nil {
-		local := filepath.Join(filepath.Dir(exe), name+".exe")
+		local := filepath.Join(filepath.Dir(exe), name)
+		if runtime.GOOS == "windows" {
+			local += ".exe"
+		}
 		if info, err := os.Stat(local); err == nil && info.Mode().IsRegular() {
 			return local
 		}

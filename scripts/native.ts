@@ -1,5 +1,4 @@
-// Builds bin/image-worker.exe. Everything this downloads or compiles stays inside .toolchain/,
-// so deleting that folder removes the whole toolchain. Zig is the one outside requirement.
+// Windows uses Zig and pinned build tools. Unix uses the host compiler, CMake and Ninja.
 import { which } from "bun";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -53,12 +52,13 @@ const SOURCES = [
   },
 ];
 
-const zig = process.env.ZIG_EXE ?? which("zig");
-if (!zig) throw new Error("zig is not on PATH. Install it, or set ZIG_EXE to its path.");
+const windows = process.platform === "win32";
+const zig = windows ? process.env.ZIG_EXE ?? which("zig") : "";
+if (windows && !zig) throw new Error("zig is not on PATH. Install it, or set ZIG_EXE to its path.");
 
 const env = {
   ...process.env,
-  ZIG_EXE: zig,
+  ZIG_EXE: zig ?? "",
   ZIG_WRAPPERS: join(toolchain, "bin"),
   // Zig can start several processes per compile on Windows.
   CMAKE_BUILD_PARALLEL_LEVEL: process.env.CMAKE_BUILD_PARALLEL_LEVEL || String(Math.min(6, availableParallelism())),
@@ -75,7 +75,7 @@ const capture = (command: string, args: string[], cwd: string): string =>
 // Windows ships bsdtar, which reads zip files. The tar that Git Bash puts first on PATH does not.
 const tar = join(process.env.SystemRoot ?? "C:/Windows", "System32", "tar.exe");
 
-for (const tool of TOOLS) {
+for (const tool of windows ? TOOLS : []) {
   const dir = join(toolchain, tool.name);
   if (existsSync(join(dir, tool.probe))) continue;
   const archive = join(toolchain, "dl", `${tool.name}.zip`);
@@ -110,10 +110,12 @@ for (const source of SOURCES) {
 // once, since Windows rejects the second listing. Each stream names the HEVC level its size
 // needs. A gain map over a tiled image records that image's size.
 const heifSource = join(toolchain, "src", "libheif");
-const heifPatches = [
-  join(toolchain, "src", "libultrahdr", "cmake", "patches", "libheif_pr1503.patch"),
-  join(root, "native", "patches", "libheif.patch"),
-];
+// A source ZIP may have been packed with different Git line endings than this checkout.
+const upstream = join(toolchain, "src", "libultrahdr", "cmake", "patches", "libheif_pr1503.patch");
+const local = join(toolchain, "libheif.patch");
+const eol = readFileSync(upstream, "utf8").includes("\r\n") ? "\r\n" : "\n";
+writeFileSync(local, readFileSync(join(root, "native", "patches", "libheif.patch"), "utf8").replace(/\r?\n/g, eol));
+const heifPatches = [upstream, local];
 // The second patch changes lines the first one adds, so the first only reads as applied while
 // the second is not. The last patch found in place therefore stands for those before it.
 const applied = heifPatches.findLastIndex(
@@ -121,11 +123,13 @@ const applied = heifPatches.findLastIndex(
 );
 for (const patch of heifPatches.slice(applied + 1)) run("git", ["apply", patch], heifSource);
 
-mkdirSync(join(toolchain, "bin"), { recursive: true });
-writeFileSync(join(toolchain, "bin", "zig-ar.cmd"), '@"%ZIG_EXE%" ar %*\r\n');
-writeFileSync(join(toolchain, "bin", "zig-ranlib.cmd"), '@"%ZIG_EXE%" ranlib %*\r\n');
+if (windows) {
+  mkdirSync(join(toolchain, "bin"), { recursive: true });
+  writeFileSync(join(toolchain, "bin", "zig-ar.cmd"), '@"%ZIG_EXE%" ar %*\r\n');
+  writeFileSync(join(toolchain, "bin", "zig-ranlib.cmd"), '@"%ZIG_EXE%" ranlib %*\r\n');
+}
 
-const cmake = join(toolchain, "cmake", "bin", "cmake.exe");
+const cmake = windows ? join(toolchain, "cmake", "bin", "cmake.exe") : "cmake";
 const prefix = join(toolchain, "prefix");
 
 const configure = (source: string, build: string, options: string[]): void =>
@@ -136,15 +140,18 @@ const configure = (source: string, build: string, options: string[]): void =>
     build,
     "-G",
     "Ninja",
-    `-DCMAKE_MAKE_PROGRAM=${join(toolchain, "ninja", "ninja.exe")}`,
-    `-DCMAKE_TOOLCHAIN_FILE=${join(root, "native", "zig-toolchain.cmake")}`,
-    `-DZIG=${zig}`,
+    ...(windows ? [
+      `-DCMAKE_MAKE_PROGRAM=${join(toolchain, "ninja", "ninja.exe")}`,
+      `-DCMAKE_TOOLCHAIN_FILE=${join(root, "native", "zig-toolchain.cmake")}`,
+      `-DZIG=${zig}`,
+    ] : []),
     "-DCMAKE_BUILD_TYPE=Release",
     ...options,
   ]);
 
 const jpegBuild = join(toolchain, "build", "libjpeg-turbo");
 configure(join(toolchain, "src", "libjpeg-turbo"), jpegBuild, [
+  "-DCMAKE_INSTALL_LIBDIR=lib",
   "-DENABLE_SHARED=OFF",
   "-DENABLE_STATIC=ON",
   "-DWITH_SIMD=OFF",
@@ -205,5 +212,6 @@ configure(join(root, "native"), workerBuild, [
 run(cmake, ["--build", workerBuild]);
 
 mkdirSync(join(root, "bin"), { recursive: true });
-copyFileSync(join(workerBuild, "image-worker.exe"), join(root, "bin", "image-worker.exe"));
-console.log("built bin/image-worker.exe");
+const worker = windows ? "image-worker.exe" : "image-worker";
+copyFileSync(join(workerBuild, worker), join(root, "bin", worker));
+console.log(`built bin/${worker}`);

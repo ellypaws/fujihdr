@@ -1,87 +1,140 @@
 # FujiHDR
 
-Browse a photo library on a Windows PC, a phone or both. FujiHDR builds an HDR gain map from a Fujifilm RAF and its matching camera JPEG. The JPEG supplies the camera look. The RAW file supplies extra highlight detail.
+FujiHDR turns a Fujifilm RAW + JPEG pair into an HDR photo you can view in a browser or export as a gain-map JPEG or HEIF. The camera JPEG supplies the color and tone. The RAF supplies highlight detail where the sensor still has it.
 
-## Start on Windows
+Run FujiHDR on the computer that holds your photos. Browse by day, compare a render with the original and send a batch to the export queue. A phone or tablet can use the same library through a browser.
 
-Extract the Windows x64 package to a folder. Keep `fujihdr.exe` and `image-worker.exe` together. Run `fujihdr.exe` and leave its terminal open while you browse. If the page does not open, visit [FujiHDR on this PC](http://127.0.0.1:32117/).
+## Start here
 
-1. Choose **Add folder**. Select a drive or paste a full path. Enter opens a folder, Alt+Up goes to its parent, Tab completes a name and Ctrl+Enter accepts the folder.
-2. Use **Library folders** to add more locations. Subfolders are included. Removing a location leaves the files on disk. **All folders** narrows the gallery to a folder and its descendants.
-3. Open a day and then a photo. Use the grid controls to change density or show filenames. Arrow keys move between shots, Space compares renditions and Escape goes back. Tap the image to hide controls.
-4. Open the queue to choose gain-map JPEG or HEIF, the export destination and the filename pattern. Select photos or entire days for a batch. Existing filenames get numbered suffixes.
+Download the ZIP for your computer from **Actions → CI → a successful run → Artifacts**. Extract the whole archive and keep the two executables together. Open a terminal in the extracted folder.
 
-For HDR, keep each pair together, for example `DSCF0001.JPG` and `DSCF0001.RAF`. Use sRGB camera JPEGs. JPEGs without a RAW file remain viewable. A RAW without its matching JPEG does not appear. The library also recognizes MOV, MP4 and M4V. Put `ffmpeg.exe` and `ffprobe.exe` beside the app or on PATH for video metadata, posters and playback conversion. Without FFmpeg, playback depends on the browser's support for the original file.
+| Computer | Artifact | Start |
+| --- | --- | --- |
+| Windows x64 | `FujiHDR-windows-x64.zip` | `.\fujihdr.exe` |
+| Linux x64 | `FujiHDR-linux-x64.zip` | `./fujihdr` |
+| macOS on Apple silicon | `FujiHDR-macos-arm64.zip` | `./fujihdr` |
 
-## Find photos
+Keep the terminal open. If your browser does not open automatically, visit [FujiHDR on this computer](http://127.0.0.1:32117/). Press Ctrl+C in the terminal to stop. The CI builds are unsigned. You can also [build from source](#build-from-source).
 
-The shelf groups photos by day. Choose a folder, switch from **All media** to **RAW pairs**, or change the sort order within each day. The queue's render and export buttons show how many photos they will process. They follow the current filters and the open day. Return to the shelf for a batch spanning multiple days.
+By default FujiHDR listens on all interfaces and requires other devices to pair. For local use only, add `-listen 127.0.0.1` when starting it.
 
-For optional subject filters, install [uv](https://docs.astral.sh/uv/) on the host. Start FujiHDR, add folders, then run this in PowerShell from the extracted folder.
+### Make your first HDR photo
 
-```pwsh
+1. Put a matching pair such as `DSCF0001.JPG` and `DSCF0001.RAF` in the same folder. Use an sRGB camera JPEG.
+2. On the host computer, choose **Add folder**. Open a location or paste its full path, then confirm. **Library folders** lets you add more locations. Scanning includes subfolders. Removing a folder leaves its files on disk.
+3. Open a day and choose a photo. Raise **Recover** while watching a bright area such as a sunlit path. Press Space to compare with the original. Use the arrow keys to move between photos.
+4. Open **Queue** to set **HEIF** or **JPEG**, the destination folder and the filename pattern. Choose **Pick photos** or **Pick days**, select the items and choose **Export**. Existing filenames get a numbered suffix.
+
+The queue's batch buttons follow the active folder, filters and day. Return to the day shelf for a batch across multiple days. Keep your export and data directories outside your photo folders.
+
+### Navigate folders
+
+Type part of a name to filter the current list. Use Up and Down to highlight a folder, Enter to open it, Tab to complete a name and Alt+Up to go up a level. Ctrl+Enter or Command+Enter confirms the current path. The drive icon returns to locations.
+
+### What you can view
+
+- JPEGs are visible on their own. A RAF needs its matching JPEG to appear. Choose **RAW pairs** to see photos with a RAW file.
+- MOV, MP4 and M4V files appear alongside photos. For posters, metadata and playback conversion, put `ffmpeg` and `ffprobe` beside the executables or on your PATH. Otherwise playback depends on the browser's support for the source video.
+- An HDR-capable screen and viewer can apply the gain map. An SDR viewer may show only the base image.
+
+## Adjust highlights
+
+| Control | Effect |
+| --- | --- |
+| Strength | Changes how much the gain map lifts highlights. |
+| Headroom | Caps the lift in stops above SDR white. |
+| Recover | Rebuilds bright areas of the base image from RAW data. At zero, the gain-map JPEG keeps the camera JPEG's compressed image scan. |
+| Recover at full resolution | Replaces the quick preview after the full RAW finishes developing. |
+
+Results depend on alignment and the sensor data. A clipped area can sometimes recover texture without its original hue. Where a fitted film look is unavailable or the sensor clips, FujiHDR uses the camera JPEG for color. If alignment fails, you can still view the original.
+
+## Find animals, people and bright shots
+
+The shelf offers capture order, newest first and filename sorting within each day. An optional local scan adds subject filters and clipping estimates.
+
+Install [uv](https://docs.astral.sh/uv/), start FujiHDR and add your folders. In a second terminal in the extracted folder, run
+
+```sh
 uv run scripts/subjects.py
 ```
 
-The first run downloads Python dependencies and the [MegaDetector v6 compact model](https://huggingface.co/lansing/MegaDetector-V6-yolov10-c-ONNX). The model runs locally on camera thumbnails. Photos stay on the host. Rerun after adding photos. Pass `--port` and `--data` if you changed the server defaults, and `--ipv6` for an IPv6-only server.
+The first run downloads Python dependencies and [MegaDetector v6 compact](https://huggingface.co/lansing/MegaDetector-V6-yolov10-c-ONNX). Detection runs locally on thumbnails. Rerun after adding photos. Use the same `--port` and `--data` values as the server if you changed them. Use `--ipv6` for IPv6 loopback.
 
-Choose **Animals**, **People**, **Hide people**, **Animals first** or **Most clipping** on the shelf. Green and amber labels mark detections in the grid. Hide people excludes unscanned files too. Check for missed people before sharing. Clipping estimates how much of a thumbnail has a channel near white. Only a RAW render can show what can be recovered.
+- Choose **Animals** or **People**, or sort by **Animals first**. Green labels mark animal detections and amber labels mark people alone.
+- **Hide people** also excludes unscanned photos. Review the results before sharing because detection can miss people.
+- **Most clipping** sorts by the fraction of thumbnail pixels with a color channel near white. Open a RAW pair to see how much detail is recoverable.
 
-## Compare highlights
+## View on another device
 
-**Strength** controls the lift and **Headroom** caps it in stops. At zero **Recover**, the HDR JPEG keeps the original compressed image scan. Raising **Recover** also rebuilds the base image. The full-resolution option replaces the quick preview after the RAW finishes developing. **Original** shows the camera JPEG. A display or browser with limited HDR support may show only the base image.
+Open **Share FujiHDR** on the host. Choose the network, scan the QR code or copy the link, then tap **Open FujiHDR**. The linked screens button switches between synchronized and independent browsing.
 
-Recovery depends on the alignment of the pair and what the sensor retained. Where a fitted film look is unavailable or the sensor clips, the camera JPEG supplies color. A white patch may recover texture without recovering hue. If the pair cannot be aligned, the original stays available.
+| Connection | Setup |
+| --- | --- |
+| Home network | Connect both devices to the same network. Choose the correct adapter. Guest Wi-Fi may block connections between devices. |
+| Private Tailscale network | Connect both devices to the same tailnet. Install the Tailscale CLI on the host and select **Tailscale**. |
+| Internet | Expand **Share over the internet** and choose **Start public sharing**. This requires [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) and HTTPS. Stop sharing in the same dialog. |
 
-## Connect a device
+**Share only with people you trust.** Paired browsers can access the entire library, download originals with metadata, change settings and queue exports. Folder filters do not restrict access. To share a subset, start with a separate `-data` directory and add only the intended folders.
 
-Open **Share FujiHDR** on the host PC. On the same home network, scan the QR code or copy the link, then tap **Open FujiHDR**. Choose a different adapter if the PC has several networks. Allow the app through Windows Firewall on trusted private networks. Guest Wi-Fi can block connections between devices.
-
-On a private tailnet, connect both devices to Tailscale and choose **Tailscale** in the dialog. For internet access, expand **Share over the internet** and choose **Start public sharing** to use [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel). It needs a connected Tailscale installation with HTTPS and Funnel enabled. Stop sharing in the same dialog. A custom HTTPS reverse proxy must preserve the host, forward the protocol and client address and support WebSockets.
-
-Pairing links expire after 15 minutes. A successful claim spends the current links. Paired browsers can see the entire library, download originals with metadata, edit settings and queue exports. Folder filters are for browsing. Use a separate library for sharing a subset. Remove a paired device in the dialog to revoke access. The linked screens button switches between synchronized and independent browsing.
-
-## Share without pairing
-
-1. Open **Share FujiHDR**.
-2. Choose **Home network** or the network your other device uses.
-3. Select **Open without pairing** and scan the QR code or copy the link.
-
-Anyone who can reach that address can open the library. To close the link, choose **Require pairing** or quit FujiHDR.
+Pairing links expire after 15 minutes. Claiming one invalidates the current links. Remove a paired browser in the sharing dialog to revoke access. **Open without pairing** gives anyone who can reach the selected address access to the library. Choose **Require pairing** to close that link.
 
 ## Command line
 
-From the extracted folder in PowerShell, repeat `-library` to replace the saved folder list.
+Repeat `-library` to replace the saved folder list. Use `-headless` to skip launching a browser. For example, on Linux or macOS
+
+```sh
+./fujihdr -headless -library "$HOME/Pictures" -library "/mnt/archive" -port 32117
+```
+
+On Windows, you can also render and verify one gain-map JPEG directly from PowerShell
 
 ```pwsh
-.\fujihdr.exe -library "D:\Camera" -library "E:\Archive" -port 32117
-.\fujihdr.exe -headless -data "D:\FujiHDR data" -export "D:\Exports"
 .\fujihdr.exe render -verify -recover 1 -out "D:\Exports" "D:\Camera\DSCF0001.RAF"
 ```
 
-Settings, paired devices and cached files normally live under `%LOCALAPPDATA%\FujiHDR`. The initial export destination is `FujiHDR Exports` in your home folder. To reuse an earlier installation, pass its data directory with `-data`. Keep data and exports outside the library.
+The same subcommand works with `./fujihdr` on Linux and macOS. The command looks for a sibling with the exact extension `.JPG` on case-sensitive filesystems. Use an existing output directory.
 
-Use `-tailscale-https` for a tailnet certificate. Certificate issuance records the machine name in public certificate logs. Use `-funnel` to start public sharing at launch. Pairing stays on by default. For headless installations, `-insecure` grants full access without pairing on all listening interfaces. To limit listening to one network interface, pass `-listen 192.168.1.42` with that interface's IP. Run `fujihdr.exe -help` for all options.
+### Storage and network options
 
-To stay on this PC, use `-listen 127.0.0.1`.
+Settings, paired devices and cached renders live together. Set `-data` to keep them at a different location. The default export folder is `FujiHDR Exports` under your home directory. Use `-export` to set the initial destination.
+
+| System | Default data folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\FujiHDR` |
+| Linux | `$XDG_CACHE_HOME/FujiHDR`, normally `~/.cache/FujiHDR` |
+| macOS | `~/Library/Caches/FujiHDR` |
+
+- `-listen` binds to a specific interface IP. `-insecure` grants full access without pairing on every listening interface.
+- `-tailscale-https` requests a tailnet certificate. Issuance records the machine name in public certificate logs. `-funnel` starts public sharing at launch with pairing required.
+- A custom HTTPS reverse proxy must preserve the host, forward the protocol and client address and support WebSockets.
+- Run `fujihdr -help` with the path to your executable for all options.
 
 ## Build from source
 
-Use Windows x64 with Git, Bun, Go 1.27.3 and Zig on PATH. The native build was checked with Zig `0.15.0-dev.847+850655f06`. Run in the source folder.
+Install Git, [Bun](https://bun.sh/) and [Go](https://go.dev/dl/). CI uses Bun 1.5.0 and the Go version in [go.mod](go.mod). The native worker also needs the following tools.
 
-```pwsh
-$env:CGO_ENABLED = '0'
+| System | Native build tools |
+| --- | --- |
+| Windows x64 | Zig 0.15.2 on PATH or set `ZIG_EXE`. The build downloads CMake and Ninja. |
+| Ubuntu 24.04 | `sudo apt install build-essential cmake ninja-build` |
+| macOS | Xcode Command Line Tools and `brew install cmake ninja` |
+
+In the repository root, set `$env:CGO_ENABLED = '0'` in PowerShell or `export CGO_ENABLED=0` in a Unix shell. Then run
+
+```sh
 bun install --frozen-lockfile
-bun run native
+go mod download
 bun run typecheck
 bun run build
-go test ./...
+bun run native
 go vet ./...
-.\bin\fujihdr.exe
+go test ./...
 ```
 
-The native build downloads pinned sources and tools into `.toolchain`. Set `CMAKE_BUILD_PARALLEL_LEVEL` to limit concurrent compilation further. Rebuild the worker after native changes. The Go executable embeds the web bundle.
+Start `.\bin\fujihdr.exe` on Windows or `./bin/fujihdr` on Linux and macOS. The Go executable embeds the web bundle, so build it before running Go checks. The native build needs CMake 3.24 or later and downloads pinned sources into `.toolchain`. Set `CMAKE_BUILD_PARALLEL_LEVEL` to limit concurrent compilation. Rebuild the worker after native changes.
 
-To package the completed build from a clean Git checkout, run `pwsh -File scripts/package.ps1`. The two ZIPs go in `bin`.
+[CI](.github/workflows/ci.yml) builds the app and image worker on each OS, checks the code and runs both executables from the extracted package. To package locally, run `pwsh -File scripts/package.ps1` from a clean Git checkout after building. The platform ZIP and source ZIP appear in `bin`.
 
-The folder browser adapts [T3 Code](notices/T3-Code.txt). The counter and blur components adapt [React Bits](notices/React-Bits.md). The native worker uses LibRaw, libultrahdr, libjpeg-turbo, libheif and Kvazaar. The JPEG library includes work by the Independent JPEG Group.
+## Credits
+
+The folder browser adapts [T3 Code](notices/T3-Code.txt). The counter and blur components adapt [React Bits](notices/React-Bits.md). The native worker uses LibRaw, libultrahdr, libjpeg-turbo, libheif and Kvazaar. The JPEG library includes work by the Independent JPEG Group. Binary packages include third-party notices and source files.

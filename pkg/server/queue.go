@@ -1,12 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -454,7 +454,7 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// reveal opens the export folder in Explorer on the computer.
+// reveal opens the export folder on the host computer.
 func (s *Server) reveal(w http.ResponseWriter, r *http.Request) {
 	if !s.isDesktop(r) {
 		fail(w, http.StatusForbidden, "the export folder is on the computer")
@@ -467,9 +467,11 @@ func (s *Server) reveal(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := exec.Command("explorer", folder).Start(); err != nil {
+	cmd := openOnDesktop(context.Background(), folder)
+	if err := cmd.Start(); err != nil {
 		fail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	go cmd.Wait()
 	w.WriteHeader(http.StatusNoContent)
 }

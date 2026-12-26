@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+  CMAKE_BUILD_PARALLEL_LEVEL: "3"
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: windows-x64
+          - runner: ubuntu-24.04
+            target: linux-x64
+          - runner: macos-15
+            target: macos-arm64
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        if: runner.os == 'Windows'
+        with:
+          version: "0.15.2"
+      - name: Install Ninja on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Ensure Ninja is available on macOS
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+
+      - run: bun install --frozen-lockfile
+      - run: go mod download
+      - run: bun run typecheck
+      - run: bun run build
+      - run: go vet ./...
+      - run: go test ./...
+      - run: bun run native
+      - name: Package binaries, notices and source
+        shell: pwsh
+        run: ./scripts/package.ps1
+      - name: Run both executables from the extracted package
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = Join-Path $env:RUNNER_TEMP 'FujiHDR'
+          [IO.Compression.ZipFile]::ExtractToDirectory("$PWD/bin/FujiHDR-${{ matrix.target }}.zip", $dir)
+          Set-Location -LiteralPath $dir
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          & "./fujihdr$suffix" -help
+          & "./image-worker$suffix" capabilities
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: bin/FujiHDR-${{ matrix.target }}.zip
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: runner.os == 'Linux'
+        with:
+          path: bin/FujiHDR-source.zip
+          archive: false
+          if-no-files-found: error

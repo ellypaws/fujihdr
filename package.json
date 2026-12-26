@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build:web": "rm -rf dist && bun build src/index.html --outdir dist --minify --public-path /",
-    "build": "bun run build:web && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o bin/fujihdr.exe ./cmd",
+    "build": "bun run build:web && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o bin/fujihdr$(go env GOEXE) ./cmd",
     "native": "bun scripts/native.ts",
     "typecheck": "tsc --noEmit"
   },

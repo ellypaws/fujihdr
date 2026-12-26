@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -524,7 +525,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	if s.cfg.OpenBrowser {
 		go func() {
-			if err := exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", s.URL()).Run(); err != nil {
+			if err := openOnDesktop(ctx, s.URL()).Run(); err != nil {
 				slog.Warn("open browser", "err", err)
 			}
 		}()
@@ -1010,4 +1011,18 @@ func saveJSON(path string, v any) error {
 		return err
 	}
 	return nil
+}
+
+func openOnDesktop(ctx context.Context, target string) *exec.Cmd {
+	switch runtime.GOOS {
+	case "windows":
+		if filepath.IsAbs(target) {
+			return exec.CommandContext(ctx, "explorer", target)
+		}
+		return exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", target)
+	case "darwin":
+		return exec.CommandContext(ctx, "open", target)
+	default:
+		return exec.CommandContext(ctx, "xdg-open", target)
+	}
 }

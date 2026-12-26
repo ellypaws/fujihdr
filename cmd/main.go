@@ -39,7 +39,7 @@ func main() {
 		libraries = append(libraries, dir)
 		return nil
 	})
-	data := flag.String("data", "", "folder for settings, paired devices and renders. Defaults to FujiHDR under LocalAppData")
+	data := flag.String("data", "", "folder for settings, paired devices and renders. Defaults to FujiHDR under the user cache directory")
 	export := flag.String("export", "", "initial export folder. Defaults to FujiHDR Exports under your home folder")
 	port := flag.Int("port", 32117, "port to serve on")
 	var listen netip.Addr

@@ -17,9 +17,13 @@
 // Float images are raw little-endian float32, interleaved, with dimensions in the JSON reply.
 // Every command prints one JSON object on stdout. Diagnostics go to stderr.
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <arpa/inet.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -45,6 +49,7 @@ namespace {
 
 using Args = std::map<std::string, std::string>;
 
+#ifdef _WIN32
 std::wstring widen(const std::string& s) {
   int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
   std::wstring w(n, L'\0');
@@ -59,12 +64,25 @@ std::string narrow(const wchar_t* w) {
   return s;
 }
 
+FILE* openFile(const std::string& path, const char* mode) {
+  return _wfopen(widen(path).c_str(), widen(mode).c_str());
+}
+const auto seekFile = _fseeki64;
+const auto tellFile = _ftelli64;
+#else
+FILE* openFile(const std::string& path, const char* mode) {
+  return fopen(path.c_str(), mode);
+}
+const auto seekFile = fseeko;
+const auto tellFile = ftello;
+#endif
+
 bool readFile(const std::string& path, std::vector<uint8_t>& out) {
-  FILE* f = _wfopen(widen(path).c_str(), L"rb");
+  FILE* f = openFile(path, "rb");
   if (!f) return false;
-  _fseeki64(f, 0, SEEK_END);
-  long long size = _ftelli64(f);
-  _fseeki64(f, 0, SEEK_SET);
+  seekFile(f, 0, SEEK_END);
+  long long size = tellFile(f);
+  seekFile(f, 0, SEEK_SET);
   out.resize((size_t)size);
   size_t got = fread(out.data(), 1, out.size(), f);
   fclose(f);
@@ -76,7 +94,7 @@ uint32_t be32(const uint8_t* p) {
 }
 
 bool readSpan(FILE* f, long long at, uint8_t* into, size_t size) {
-  return _fseeki64(f, at, SEEK_SET) == 0 && fread(into, 1, size, f) == size;
+  return seekFile(f, at, SEEK_SET) == 0 && fread(into, 1, size, f) == size;
 }
 
 // darkestFrame reads the frame with the least exposure from a RAW file the camera's HDR drive
@@ -137,10 +155,10 @@ bool darkestFrame(FILE* f, long long size, std::vector<uint8_t>& out) {
 }
 
 bool readRaw(const std::string& path, std::vector<uint8_t>& out) {
-  FILE* f = _wfopen(widen(path).c_str(), L"rb");
+  FILE* f = openFile(path, "rb");
   if (!f) return false;
-  _fseeki64(f, 0, SEEK_END);
-  const long long size = _ftelli64(f);
+  seekFile(f, 0, SEEK_END);
+  const long long size = tellFile(f);
   bool ok = darkestFrame(f, size, out);
   if (ok && out.empty()) {
     out.resize((size_t)size);
@@ -151,7 +169,7 @@ bool readRaw(const std::string& path, std::vector<uint8_t>& out) {
 }
 
 bool writeFile(const std::string& path, const void* data, size_t size) {
-  FILE* f = _wfopen(widen(path).c_str(), L"wb");
+  FILE* f = openFile(path, "wb");
   if (!f) return false;
   size_t put = fwrite(data, 1, size, f);
   return fclose(f) == 0 && put == size;
@@ -996,16 +1014,23 @@ int decodeImage(const Args& a, bool gallery = false) {
 
 }  // namespace
 
+#ifdef _WIN32
 int main() {
   int argc = 0;
   wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  if (!wargv || argc < 2) return fail("usage: image-worker <capabilities|bin|develop|mux|heif|decode|preview> [--key value]...");
-  const std::string command = narrow(wargv[1]);
+  if (!wargv) return fail("cannot read command line");
+  auto arg = [&](int i) { return narrow(wargv[i]); };
+#else
+int main(int argc, char** argv) {
+  auto arg = [&](int i) { return std::string(argv[i]); };
+#endif
+  if (argc < 2) return fail("usage: image-worker <capabilities|bin|develop|mux|heif|decode|preview> [--key value]...");
+  const std::string command = arg(1);
   Args args;
   for (int i = 2; i + 1 < argc; i += 2) {
-    std::string key = narrow(wargv[i]);
+    std::string key = arg(i);
     if (key.rfind("--", 0) != 0) return fail("expected --key, got " + key);
-    args[key.substr(2)] = narrow(wargv[i + 1]);
+    args[key.substr(2)] = arg(i + 1);
   }
 
   if (command == "capabilities") return capabilities();

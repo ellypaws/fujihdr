@@ -1,12 +1,13 @@
 # /// script
 # requires-python = ">=3.12,<3.14"
-# dependencies = ["numpy==2.5.5", "opencv-python-headless==5.1.0.95", "onnxruntime-directml==1.24.4"]
+# dependencies = ["numpy==2.5.5", "opencv-python-headless==5.1.0.95", "onnxruntime-directml==1.24.4; sys_platform == 'win32'", "onnxruntime>=1.24,<2; sys_platform != 'win32'"]
 # ///
-"""Index FujiHDR thumbnails locally on a Windows host. Run with uv run scripts/subjects.py."""
+"""Index FujiHDR thumbnails locally on the host. Run with uv run scripts/subjects.py."""
 import argparse
 import hashlib
 import json
 import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
@@ -35,13 +36,19 @@ def detector(folder):
     options.enable_mem_pattern = False
     options.intra_op_num_threads = 2
     options.log_severity_level = 3
-    return ort.InferenceSession(str(path), options, providers=["DmlExecutionProvider", "CPUExecutionProvider"])
+    return ort.InferenceSession(str(path), options, providers=[p for p in ("DmlExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=32117)
-    parser.add_argument("--data", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "FujiHDR")
+    if sys.platform == "win32":
+        cache = Path(os.environ["LOCALAPPDATA"])
+    elif sys.platform == "darwin":
+        cache = Path.home() / "Library" / "Caches"
+    else:
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    parser.add_argument("--data", type=Path, default=cache / "FujiHDR")
     parser.add_argument("--ipv6", action="store_true")
     args = parser.parse_args()
 
