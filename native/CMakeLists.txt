@@ -1,8 +1,14 @@
 cmake_minimum_required(VERSION 3.24)
-project(image_worker CXX)
+project(image_worker LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# On some macOS runners CMake leaves the compiler ID empty and omits both flags.
+if(APPLE AND NOT CMAKE_CXX_COMPILER_ID)
+  add_compile_options(-std=c++17 "$<$<CONFIG:Release>:-O3>")
+  add_compile_definitions("$<$<CONFIG:Release>:NDEBUG>")
+endif()
 
 set(DEPS "" CACHE PATH "Directory holding the LibRaw and libultrahdr checkouts")
 set(PREFIX "" CACHE PATH "Prefix holding the libjpeg-turbo install")
