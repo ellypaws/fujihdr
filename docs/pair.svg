@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 210" width="1040" height="210" role="img" aria-labelledby="title desc">
+  <title id="title">One picture, two files</title>
+  <desc id="desc">DSCF0001.JPG and DSCF0001.RAF go in the same folder. FujiHDR uses the color from the JPEG and highlight detail from the RAW file.</desc>
+  <defs>
+    <g id="file">
+      <path fill="#fffdf6" stroke="#c8c4b9" stroke-width="2" d="M6 0H58L84 26V102Q84 108 78 108H6Q0 108 0 102V6Q0 0 6 0Z"/>
+      <path fill="#e5e2d8" d="M58 0V22Q58 26 62 26H84Z"/>
+    </g>
+    <g id="label" fill="currentColor">
+      <rect x="-6" y="52" width="72" height="36" rx="4"/>
+    </g>
+  </defs>
+  <rect width="1040" height="210" rx="16" fill="#eeede7"/>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+    <g transform="translate(43 51)">
+      <use href="#file"/>
+      <use href="#label" color="#b13e19"/>
+      <text x="30" y="77" text-anchor="middle" font-size="20" font-weight="bold" fill="white">JPG</text>
+      <text x="106" y="48" font-size="29" font-weight="bold" fill="#202520">DSCF0001<tspan fill="#b13e19">.JPG</tspan></text>
+      <text x="106" y="82" font-size="22" fill="#515651">Color from the camera</text>
+    </g>
+    <path d="M487 105H521M504 88V122" stroke="#81817b" stroke-width="4" stroke-linecap="round"/>
+    <g transform="translate(574 51)">
+      <use href="#file"/>
+      <use href="#label" color="#226356"/>
+      <text x="30" y="77" text-anchor="middle" font-size="20" font-weight="bold" fill="white">RAF</text>
+      <text x="106" y="48" font-size="29" font-weight="bold" fill="#202520">DSCF0001<tspan fill="#226356">.RAF</tspan></text>
+      <text x="106" y="82" font-size="22" fill="#515651">Detail in bright areas</text>
+    </g>
+  </g>
+</svg>

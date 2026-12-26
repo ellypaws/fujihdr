@@ -1,54 +1,71 @@
 # FujiHDR
 
-FujiHDR turns a Fujifilm RAW + JPEG pair into an HDR photo you can view in a browser or export as a gain-map JPEG or HEIF. The camera JPEG supplies the color and tone. The RAF supplies highlight detail where the sensor still has it.
+[![Latest release](https://img.shields.io/github/v/release/ellypaws/fujihdr?label=Download&color=176952)](https://github.com/ellypaws/fujihdr/releases/latest)
+[![Build status](https://github.com/ellypaws/fujihdr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ellypaws/fujihdr/actions/workflows/ci.yml)
+[![Supported computers](https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-303432)](#download)
 
-Run FujiHDR on the computer that holds your photos. Browse by day, compare a render with the original and send a batch to the export queue. A phone or tablet can use the same library through a browser.
+**Browse your Fujifilm photos on your computer or phone.** Open a folder, pick a shot and bring back detail in bright skies, windows or sunlit pavement. Your photos stay on your computer unless you choose to share them.
 
-## Start here
+![Illustration of the FujiHDR viewer showing a deer on a computer and a linked phone](docs/viewer.jpg)
 
-Download the ZIP for your computer from **Actions → CI → a successful run → Artifacts**. Extract the whole archive and keep the two executables together. Open a terminal in the extracted folder.
+## Download
 
-| Computer | Artifact | Start |
+Choose your computer, then **extract the ZIP**. Keep both programs in the same folder.
+
+| Computer | Download | How to open it |
 | --- | --- | --- |
-| Windows x64 | `FujiHDR-windows-x64.zip` | `.\fujihdr.exe` |
-| Linux x64 | `FujiHDR-linux-x64.zip` | `./fujihdr` |
-| macOS on Apple silicon | `FujiHDR-macos-arm64.zip` | `./fujihdr` |
+| Windows | [Windows x64](https://github.com/ellypaws/fujihdr/releases/latest/download/FujiHDR-windows-x64.zip) | Double-click `fujihdr.exe`. |
+| Mac with Apple silicon | [macOS ARM64](https://github.com/ellypaws/fujihdr/releases/latest/download/FujiHDR-macos-arm64.zip) | Open Terminal in the extracted folder and run `./fujihdr`. |
+| Linux | [Linux x64](https://github.com/ellypaws/fujihdr/releases/latest/download/FujiHDR-linux-x64.zip) | Open a terminal in the extracted folder and run `./fujihdr`. |
 
-Keep the terminal open. If your browser does not open automatically, visit [FujiHDR on this computer](http://127.0.0.1:32117/). Press Ctrl+C in the terminal to stop. The CI builds are unsigned. You can also [build from source](#build-from-source).
+FujiHDR opens in your browser. If it doesn't, [open FujiHDR on this computer](http://127.0.0.1:32117/). Leave the terminal window open while you browse. Press Ctrl+C there to quit.
 
-By default FujiHDR listens on all interfaces and requires other devices to pair. For local use only, add `-listen 127.0.0.1` when starting it.
+The programs are unsigned, so your system may show a warning. You can [check the download against its checksum](https://github.com/ellypaws/fujihdr/releases/latest/download/SHA256SUMS.txt) or [build it yourself](#build-from-source).
 
-### Make your first HDR photo
+## Your first photo
 
-1. Put a matching pair such as `DSCF0001.JPG` and `DSCF0001.RAF` in the same folder. Use an sRGB camera JPEG.
-2. On the host computer, choose **Add folder**. Open a location or paste its full path, then confirm. **Library folders** lets you add more locations. Scanning includes subfolders. Removing a folder leaves its files on disk.
-3. Open a day and choose a photo. Raise **Recover** while watching a bright area such as a sunlit path. Press Space to compare with the original. Use the arrow keys to move between photos.
-4. Open **Queue** to set **HEIF** or **JPEG**, the destination folder and the filename pattern. Choose **Pick photos** or **Pick days**, select the items and choose **Export**. Existing filenames get a numbered suffix.
+1. Click **Add folder** and choose a folder of photos. FujiHDR includes its subfolders. Use **Library folders** to add another drive or remove a folder without deleting any photos.
+2. Open a day, then a photo. Use the arrow keys to move between shots.
+3. Try **Recover** on a bright part of the picture. Press Space to compare with the camera JPEG.
+4. To save a copy, click the checklist icon to open **Queue** and choose the destination and format. Start with **JPEG** for easy sharing. Go back to the grid, click **Pick photos**, select your shots and click **Export**.
 
-The queue's batch buttons follow the active folder, filters and day. Return to the day shelf for a batch across multiple days. Keep your export and data directories outside your photo folders.
+![Illustration of a day in FujiHDR with four photos, filenames and optional animal labels](docs/library.jpg)
 
-### Navigate folders
+### Which files do I need?
 
-Type part of a name to filter the current list. Use Up and Down to highlight a folder, Enter to open it, Tab to complete a name and Alt+Up to go up a level. Ctrl+Enter or Command+Enter confirms the current path. The drive icon returns to locations.
+You can browse JPEGs right away. For HDR, set your Fujifilm camera to **RAW + JPEG** and copy both files into the same folder. Keep the matching names.
 
-### What you can view
+![A matching pair of files. DSCF0001.JPG supplies the camera colors and DSCF0001.RAF supplies detail in bright areas.](docs/pair.svg)
 
-- JPEGs are visible on their own. A RAF needs its matching JPEG to appear. Choose **RAW pairs** to see photos with a RAW file.
-- MOV, MP4 and M4V files appear alongside photos. For posters, metadata and playback conversion, put `ffmpeg` and `ffprobe` beside the executables or on your PATH. Otherwise playback depends on the browser's support for the source video.
-- An HDR-capable screen and viewer can apply the gain map. An SDR viewer may show only the base image.
+Choose **RAW pairs** to find photos that have both files. For best results, use sRGB camera JPEGs. A RAW file on its own won't appear.
 
-## Adjust highlights
+An HDR photo stores extra information about how bright each part of the picture should be. Compatible screens and apps use this information to show brighter highlights. Other viewers can still show the standard image. You can save either a gain-map JPEG or a HEIF file.
 
-| Control | Effect |
-| --- | --- |
-| Strength | Changes how much the gain map lifts highlights. |
-| Headroom | Caps the lift in stops above SDR white. |
-| Recover | Rebuilds bright areas of the base image from RAW data. At zero, the gain-map JPEG keeps the camera JPEG's compressed image scan. |
-| Recover at full resolution | Replaces the quick preview after the full RAW finishes developing. |
+## Open the same photos on your phone
 
-Results depend on alignment and the sensor data. A clipped area can sometimes recover texture without its original hue. Where a fitted film look is unavailable or the sensor clips, FujiHDR uses the camera JPEG for color. If alignment fails, you can still view the original.
+1. Connect your phone and computer to the same Wi-Fi.
+2. On your computer, click the phone icon to open **Share FujiHDR** and choose **Home network**.
+3. Scan the QR code with your phone and tap **Open FujiHDR**. Use the linked screens button to follow the computer or browse independently.
 
-## Find animals, people and bright shots
+**Only pair devices you trust.** They can see every folder in the library, download originals with metadata, change settings and start exports. Remove a device in **Share FujiHDR** to revoke its access. Use a separate library if you only want to share some photos.
+
+<details>
+<summary>Other networks, pairing and troubleshooting</summary>
+
+Pairing links expire after 15 minutes. Using one invalidates the other current links. If your phone can't connect, check the selected network adapter and firewall. Guest Wi-Fi can block connections between devices.
+
+- **Tailscale** works when both devices are on your private tailnet and the computer has the Tailscale command-line tool.
+- **Share over the internet** uses [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) and requires HTTPS. Start and stop public sharing in the same dialog.
+- **Open without pairing** lets anyone who can reach that address use your library. Choose **Require pairing** to close the link.
+
+By default, FujiHDR listens on all interfaces and requires other devices to pair. Start it with `-listen 127.0.0.1` for local use only.
+
+</details>
+
+## More ways to browse
+
+<details>
+<summary>Find animals, people or photos with bright highlights</summary>
 
 The shelf offers capture order, newest first and filename sorting within each day. An optional local scan adds subject filters and clipping estimates.
 
@@ -64,21 +81,38 @@ The first run downloads Python dependencies and [MegaDetector v6 compact](https:
 - **Hide people** also excludes unscanned photos. Review the results before sharing because detection can miss people.
 - **Most clipping** sorts by the fraction of thumbnail pixels with a color channel near white. Open a RAW pair to see how much detail is recoverable.
 
-## View on another device
+</details>
 
-Open **Share FujiHDR** on the host. Choose the network, scan the QR code or copy the link, then tap **Open FujiHDR**. The linked screens button switches between synchronized and independent browsing.
+<details>
+<summary>Adjust highlights, choose photos and export a batch</summary>
 
-| Connection | Setup |
+| Control | What it changes |
 | --- | --- |
-| Home network | Connect both devices to the same network. Choose the correct adapter. Guest Wi-Fi may block connections between devices. |
-| Private Tailscale network | Connect both devices to the same tailnet. Install the Tailscale CLI on the host and select **Tailscale**. |
-| Internet | Expand **Share over the internet** and choose **Start public sharing**. This requires [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) and HTTPS. Stop sharing in the same dialog. |
+| Strength | How much the HDR version brightens highlights. |
+| Headroom | How far highlights can go above standard white, measured in stops. |
+| Recover | How much bright detail to rebuild from the RAW file, even on a standard screen. At zero, the HDR JPEG keeps the original compressed image scan. |
+| Recover at full resolution | Replaces the quick preview when the full RAW finishes processing. |
 
-**Share only with people you trust.** Paired browsers can access the entire library, download originals with metadata, change settings and queue exports. Folder filters do not restrict access. To share a subset, start with a separate `-data` directory and add only the intended folders.
+The sensor must have recorded detail for FujiHDR to recover it. Sometimes it can restore texture without restoring the original hue. If the files don't line up, you can still view the camera JPEG.
 
-Pairing links expire after 15 minutes. Claiming one invalidates the current links. Remove a paired browser in the sharing dialog to revoke access. **Open without pairing** gives anyone who can reach the selected address access to the library. Choose **Require pairing** to close that link.
+Use **Pick days** to export several days at once. The queue's batch buttons follow your current filters and the open day. Return to the day shelf to work across days. Existing filenames get a numbered suffix.
 
-## Command line
+</details>
+
+<details>
+<summary>Folder shortcuts and video playback</summary>
+
+Type part of a folder name to narrow the list. Up and Down highlight a folder, Enter opens it and Tab completes a name. Alt+Up goes to the parent. Ctrl+Enter or Command+Enter confirms the path. The drive icon returns to locations.
+
+MOV, MP4 and M4V files appear alongside photos. For video thumbnails, metadata and playback conversion, put `ffmpeg` and `ffprobe` beside the executables or on your PATH. Otherwise playback depends on the browser's support for the source video.
+
+</details>
+
+<details>
+<summary>Command line, storage and network settings</summary>
+
+Keep your export and data directories outside the photo library. To share a subset, use a separate `-data` directory and add only the intended folders.
+
 
 Repeat `-library` to replace the saved folder list. Use `-headless` to skip launching a browser. For example, on Linux or macOS
 
@@ -109,6 +143,8 @@ Settings, paired devices and cached renders live together. Set `-data` to keep t
 - A custom HTTPS reverse proxy must preserve the host, forward the protocol and client address and support WebSockets.
 - Run `fujihdr -help` with the path to your executable for all options.
 
+</details>
+
 ## Build from source
 
 Install Git, [Bun](https://bun.sh/) and [Go](https://go.dev/dl/). CI uses Bun 1.5.0 and the Go version in [go.mod](go.mod). The native worker also needs the following tools.
@@ -133,7 +169,7 @@ go test ./...
 
 Start `.\bin\fujihdr.exe` on Windows or `./bin/fujihdr` on Linux and macOS. The Go executable embeds the web bundle, so build it before running Go checks. The native build needs CMake 3.24 or later and downloads pinned sources into `.toolchain`. Set `CMAKE_BUILD_PARALLEL_LEVEL` to limit concurrent compilation. Rebuild the worker after native changes.
 
-[CI](.github/workflows/ci.yml) builds the app and image worker on each OS, checks the code and runs both executables from the extracted package. To package locally, run `pwsh -File scripts/package.ps1` from a clean Git checkout after building. The platform ZIP and source ZIP appear in `bin`.
+[CI](.github/workflows/ci.yml) builds the app and image worker on each OS, checks the code and runs both executables from the extracted package. Pushing a signed version tag such as `v0.1.0` publishes those packages and their SHA-256 checksums to GitHub Releases after all three builds pass. Use the tag message for the release notes. To package locally, run `pwsh -File scripts/package.ps1` from a clean Git checkout after building. The platform ZIP and source ZIP appear in `bin`.
 
 ## Credits
 

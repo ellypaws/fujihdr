@@ -19,11 +19,12 @@ function Open-Package($name) {
  $file=[IO.File]::Create("$root/bin/$name.zip")
  [IO.Compression.ZipArchive]::new($file,[IO.Compression.ZipArchiveMode]::Create,$false)
 }
+$docs=@('docs/viewer.jpg','docs/library.jpg','docs/pair.svg')
 $files=git ls-files --cached
 $src=Open-Package 'FujiHDR-source'
 try {
  foreach($f in $files) {
-  if($f -notmatch '^((cmd|pkg|src|native|scripts|notices)/.+|\.github/workflows/ci\.yml|\.gitignore|README.md|package.json|tsconfig.json|bun.lock|go.mod|go.sum|embed.go)$' -or $f -match '\.(jpg|raf|jpeg|png|mp4|tsbuildinfo|pem|key|env|zip|exe|log)$'){throw "unexpected file $f"}
+  if($f -notin $docs -and ($f -notmatch '^((cmd|pkg|src|native|scripts|notices)/.+|\.github/workflows/ci\.yml|\.gitignore|README.md|package.json|tsconfig.json|bun.lock|go.mod|go.sum|embed.go)$' -or $f -match '\.(jpg|raf|jpeg|png|mp4|tsbuildinfo|pem|key|env|zip|exe|log)$')){throw "unexpected file $f"}
   Add-PackageFile $src $f $f
  }
 }finally{$src.Dispose()}
@@ -46,6 +47,7 @@ $zip=Open-Package $package
 try {
  foreach($exe in "fujihdr$suffix","image-worker$suffix"){Add-PackageFile $zip "bin/$exe" $exe}
  foreach($name in 'README.md','scripts/subjects.py','notices/T3-Code.txt','notices/React-Bits.md'){Add-PackageFile $zip $name $name}
+ foreach($doc in $docs){Add-PackageFile $zip $doc $doc}
  foreach($e in $third.GetEnumerator()){Add-PackageFile $zip $e.Value "notices/$($e.Key).txt"}
  Add-PackageFile $zip 'bin/FujiHDR-source.zip' 'source/FujiHDR-source.zip'
  foreach($lib in 'libheif','LibRaw') {
