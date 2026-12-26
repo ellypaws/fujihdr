@@ -66,13 +66,22 @@ export type Shot = {
 
 export type Asset = {
   id: string;
+  version: string;
+  subjects?: { animal: boolean; person: boolean; clipped: number };
   name: string;
-  /** Where the photograph sits under the library folder, with forward slashes. "" at its root. */
-  folder: string;
+  /** Relative folder under each selected root that contains this item. */
+  folders: Record<string, string>;
   captured: string;
   /** The day it was taken on the camera's clock, as 2026-11-28. */
   day: string;
   hasRaw: boolean;
+  width: number;
+  height: number;
+  video?: boolean;
+  transfer?: string;
+  codec?: string;
+  /** The file a video was exported to, with its path under the export folder. */
+  export?: VideoExport;
   shot: Shot;
   /** True when the photograph was found to be black all over. */
   black: boolean;
@@ -84,6 +93,8 @@ export type Asset = {
   /** True while hdr is the quick version of the recipe and the full one is being made. */
   refining?: boolean;
 };
+
+export type VideoExport = { file: string; hash: string };
 
 export type Mode = "hdr" | "sdr";
 
@@ -118,8 +129,6 @@ export type Settings = {
   folder: string;
   /** Names an exported file, without its extension, from {name}, {date} and {film}. A slash starts a folder. */
   pattern: string;
-  /** The folder the photographs are read from, with its subfolders. */
-  library: string;
 };
 
 /** A spot on the map that photographs are tagged with. */
@@ -146,25 +155,45 @@ export type Snapshot = {
   view: View;
   queue: Queue;
   desktop: boolean;
+  insecure: boolean;
   settings: Settings;
   maxConcurrency: number;
-  libraryError?: string;
+  libraryFolders: LibraryFolder[];
   geotags: Geotags;
 };
 
 export type FolderEntry = { name: string; path: string };
 
-/** The folders inside one folder on the computer. path is "" for the list of drives. */
-export type FolderListing = { path: string; entries: FolderEntry[] };
+export type LibraryFolder = { id: string; name: string; path?: string; unavailable?: boolean };
+
+/** The folders inside one folder on the computer. An empty path is the list of locations. */
+export type FolderListing = { path: string; parent: string | null; entries: FolderEntry[] };
 
 export type Pairing = {
-  /** The network the link goes through: "Tailscale" or a network adapter's name. */
+  id: string;
+  kind: "lan" | "tailnet" | "funnel" | "proxy";
+  address: string;
+  open: boolean;
+  canOpen: boolean;
   label: string;
   url: string;
   /** Side of the QR code in modules. */
   size: number;
   /** SVG path of the dark modules. */
   path: string;
+};
+
+export type FunnelStatus =
+  | { state: "unavailable" | "error"; error: string }
+  | { state: "off" | "starting" | "stopping" }
+  | { state: "on"; url: string };
+
+export type PairingLinks = {
+  options: Pairing[];
+  expires: string | null;
+  funnel: FunnelStatus;
+  canUseProxy: boolean;
+  proxyError: string;
 };
 
 export type Device = { id: string; name: string; paired: string; connected: boolean };
@@ -175,12 +204,21 @@ export type ServerMessage =
   | { type: "view.changed"; view: View; own?: boolean }
   | { type: "presence"; phones: number }
   | { type: "devices.changed" }
+  | { type: "network.changed" }
   | { type: "queue"; queue: Queue }
   | { type: "queue.job"; job: Job }
   | { type: "settings"; settings: Settings }
   | { type: "geotags"; geotags: Geotags }
   | { type: "library.changed" };
 
-export const thumbUrl = (a: Asset): string => `/api/v1/assets/${a.id}/thumb`;
-export const originalUrl = (a: Asset): string => `/api/v1/assets/${a.id}/original`;
+/** An exported video's poster is made from the export, and the hash keeps it apart from the camera's. */
+export const thumbUrl = (a: Asset): string =>
+  a.hdr
+    ? `${hdrUrl(a, a.hdr)}?preview`
+    : a.export
+      ? `/api/v1/assets/${a.id}/thumb?export=${a.export.hash}`
+      : `/api/v1/assets/${a.id}/thumb?v=${a.version}`;
+export const videoUrl = (a: Asset): string => `/api/v1/assets/${a.id}/video?v=${a.version}`;
+export const exportUrl = (a: Asset, e: VideoExport): string => `/api/v1/assets/${a.id}/export/${e.hash}`;
+export const originalUrl = (a: Asset): string => `/api/v1/assets/${a.id}/original?v=${a.version}`;
 export const hdrUrl = (a: Asset, r: Rendering): string => `/api/v1/assets/${a.id}/hdr/${r.hash}`;

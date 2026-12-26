@@ -3,10 +3,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { CSSProperties, RefObject, TargetedFocusEvent, TargetedMouseEvent } from "preact";
 import { signal } from "@preact/signals";
-import { Check, Layers } from "lucide-preact";
-import { albumsOf, foldersOf, formatDay, inFolder, wanted, type Album } from "./albums.ts";
+import { Check, FolderPlus, FolderSearch, Layers } from "lucide-preact";
+import { albumsOf, foldersOf, formatDay, wanted, type Album } from "./albums.ts";
 import { LinkButton, ThemeButton } from "./Controls.tsx";
-import { LibraryButton } from "./FolderBrowser.tsx";
+import { FolderBrowser, LibraryDialog } from "./FolderBrowser.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
 import { Pile } from "./Pile.tsx";
 import { PlaceButton } from "./Places.tsx";
@@ -15,16 +15,20 @@ import Counter from "./components/Counter/Counter.tsx";
 import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
 import { useDragScroll } from "./dragScroll.ts";
 import {
+  addLibraryFolder,
   dayPath,
   desktop,
   enqueue,
+  hidePeople,
   landscape,
   lastDay,
-  libraryError,
+  libraryFolders,
   modalOpen,
   navigate,
   queueOpen,
   scope,
+  sortBy,
+  subject,
 } from "./state.ts";
 import { morph, tile } from "./transition.ts";
 import { thumbUrl, type Asset } from "./types.ts";
@@ -110,14 +114,20 @@ const useSize = (ref: RefObject<HTMLElement | null>): { w: number; h: number } =
 type Props = {
   /** Every photograph in the library. */
   all: Asset[];
+  visible: Asset[];
 };
 
 /** The library as a shelf of days, each a cover with the day's other photographs behind it. */
-export function Shelf({ all }: Props) {
-  const folders = foldersOf(all);
-  const folder = folders.includes(scope.value) ? scope.value : "";
+export function Shelf({ all, visible }: Props) {
+  const roots = libraryFolders.value;
+  const folders = foldersOf(all, roots);
+  const folder = roots.some((root) => scope.value.startsWith(`${root.id}/`)) ? scope.value : "";
+  const indexed = all.some((a) => a.subjects) || hidePeople.value || ["animals", "people"].includes(subject.value);
+  const hasFolders = folders.length > 1 || !!folder || folders.some((group) => group.options.length > 0);
+  const [libraryDialog, setLibraryDialog] = useState<"add" | "manage" | null>(null);
+  const unavailable = roots.filter((root) => root.unavailable).length;
   // Skipped photographs stay off the shelf. A day of nothing else keeps them, so it can still be opened.
-  const albums = albumsOf(all.filter((a) => inFolder(a, folder))).map((album) => {
+  const albums = albumsOf(visible).map((album) => {
     const kept = album.photos.filter((a) => !a.skip);
     return kept.length > 0 ? { ...album, photos: kept } : album;
   });
@@ -291,39 +301,87 @@ export function Shelf({ all }: Props) {
         ) : (
           <>
             <h1>FujiHDR</h1>
-            <span class="count total">{list.length === 1 ? "1 photograph" : `${list.length} photographs`}</span>
-            {folders.length > 1 && (
-              <select
-                class="select"
-                aria-label="Folder"
-                value={folder}
-                onChange={(e) => {
-                  scope.value = e.currentTarget.value;
-                }}
-              >
-                <option value="">All folders</option>
-                {folders.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
-            )}
+            <span class="count total">{list.length === 1 ? "1 item" : `${list.length} items`}</span>
             <span class="spacer" />
             {list.some(wanted) && (
               <button type="button" class="text" onClick={startPicking}>
-                Select
+                Pick days
               </button>
             )}
             <QueueButton />
             <PlaceButton scope={{ kind: "default" }} />
-            {desktop.value && <LibraryButton />}
+            {desktop.value && (
+              <button
+                type="button"
+                class="icon"
+                aria-label="Library folders"
+                title="Library folders"
+                onClick={() => setLibraryDialog(roots.length ? "manage" : "add")}
+              >
+                <FolderSearch />
+              </button>
+            )}
             {desktop.value && <PhoneButton />}
             <LinkButton />
             <ThemeButton />
           </>
         )}
       </header>
+      {!chosen && (all.length > 0 || hasFolders || unavailable > 0) && (
+        <div class="shelf-folders">
+          {hasFolders && <select
+            class="select"
+            aria-label="Filter by folder"
+            value={folder}
+            onChange={(e) => {
+              scope.value = e.currentTarget.value;
+              feature(null);
+            }}
+          >
+            <option value="">All folders</option>
+            {folders.map(({ root, value, options }, index) => {
+              const repeatedName = roots.some((other) => other.id !== root.id && other.name === root.name);
+              const label = repeatedName ? `${root.name} ${index + 1}` : root.name;
+              return (
+                <optgroup key={root.id} label={label}>
+                  <option value={value}>{label}</option>
+                  {options.map((option) => (
+                    <option key={option.value} value={option.value}>{option.folder}</option>
+                  ))}
+                </optgroup>
+              );
+            })}
+          </select>}
+          <select class="select" aria-label="Show" value={subject.value} onChange={(e) => {
+            subject.value = e.currentTarget.value;
+            if (subject.value === "people") hidePeople.value = false;
+            feature(null);
+          }}>
+            <option value="all">All media</option>
+            <option value="pairs">RAW pairs</option>
+            {indexed && <option value="animals">Animals</option>}
+            {indexed && <option value="people">People</option>}
+          </select>
+          <select class="select" aria-label="Sort within each day" value={sortBy.value} onChange={(e) => {
+            sortBy.value = e.currentTarget.value;
+            feature(null);
+          }}>
+            <option value="capture">Capture order</option>
+            <option value="new">Newest first</option>
+            <option value="name">File name</option>
+            {indexed && <option value="animals">Animals first</option>}
+            {indexed && <option value="clipped">Most clipping</option>}
+          </select>
+          {indexed && <label><input type="checkbox" checked={hidePeople.value} onChange={(e) => {
+            hidePeople.value = e.currentTarget.checked;
+            if (hidePeople.value && subject.value === "people") subject.value = "all";
+            feature(null);
+          }} /> Hide people</label>}
+          {unavailable > 0 && (
+            <span role="status">{unavailable === 1 ? "1 folder unavailable" : `${unavailable} folders unavailable`}</span>
+          )}
+        </div>
+      )}
       <div class="shelf-frame">
         <main
           class="shelf"
@@ -335,7 +393,23 @@ export function Shelf({ all }: Props) {
           }}
         >
           {albums.length === 0 ? (
-            <p class="empty">{libraryError.value || "No JPEG files in the library folder."}</p>
+            <div class="empty library-empty">
+              <p>
+                {roots.length === 0
+                  ? desktop.value
+                    ? "Add a folder to view photos and videos."
+                    : "Add a library folder on the computer."
+                  : unavailable > 0
+                    ? "Some library folders are unavailable."
+                    : all.length ? "No matches. Change the filters above." : "No photos or videos in these folders."}
+              </p>
+              {desktop.value && (!all.length || unavailable > 0) && (
+                <button type="button" class="text" onClick={() => setLibraryDialog(unavailable > 0 ? "manage" : "add")}>
+                  {unavailable > 0 ? <FolderSearch /> : <FolderPlus />}
+                  {unavailable > 0 ? "Library folders" : "Add folder"}
+                </button>
+              )}
+            </div>
           ) : (
             size.w > 0 && (
               <div class="track" style={{ gap: `${gap}px`, padding: `${pad}px` }}>
@@ -443,7 +517,7 @@ export function Shelf({ all }: Props) {
                         </span>
                         <span class="caption">
                           <span>{formatDay(album.day)}</span>
-                          <span class="album-count" aria-label={count === 1 ? "1 photograph" : `${count} photographs`}>
+                          <span class="album-count" aria-label={count === 1 ? "1 item" : `${count} items`}>
                             <Layers aria-hidden="true" />
                             {isFeatured ? <Counter value={count} fontSize="inherit" fade={0.25} /> : count}
                           </span>
@@ -463,6 +537,16 @@ export function Shelf({ all }: Props) {
           <GradualBlur key={edge} position={edge} height={pad + 32} strength={1} layers={6} autoHide zIndex={3} />
         ))}
       </div>
+      {libraryDialog === "manage" && <LibraryDialog onClose={() => setLibraryDialog(null)} />}
+      {libraryDialog === "add" && (
+        <FolderBrowser
+          title="Add library folder"
+          folder={roots.findLast((root) => !root.unavailable)?.path ?? ""}
+          chooseLabel="Add folder"
+          onChoose={addLibraryFolder}
+          onClose={() => setLibraryDialog(null)}
+        />
+      )}
     </div>
   );
 }

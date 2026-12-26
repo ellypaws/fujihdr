@@ -183,6 +183,10 @@ func (w Worker) Mux(ctx context.Context, base, gainMap, out string, m GainMap) e
 		"--capacity-min", f(m.CapacityMin), "--capacity-max", f(m.CapacityMax))
 }
 
+func (w Worker) Preview(ctx context.Context, in, out string) error {
+	return w.run(ctx, new(struct{ Bytes int }), "preview", "--in", in, "--out", out)
+}
+
 // HEIC rewrites a gain-map JPEG made by Mux as a gain-map HEIC at out, with the same base
 // rendition, gain map and metadata. quality runs from 0 to 100.
 func (w Worker) HEIC(ctx context.Context, in, out string, quality int) error {

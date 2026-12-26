@@ -2,9 +2,11 @@
 package lan
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -14,13 +16,13 @@ import (
 	"time"
 )
 
-// Interface is a network adapter with the IPv4 address devices on its network reach.
+// Interface is a network adapter with an address devices on its network can reach.
 type Interface struct {
 	Name string
 	IP   net.IP
 }
 
-// Interfaces lists the adapters that are up and hold an IPv4 address. The one carrying the
+// Interfaces lists usable addresses on active adapters. The IPv4 adapter carrying the
 // default route comes first: a phone on the same network as this computer reaches that one.
 func Interfaces() []Interface {
 	var routed net.IP
@@ -41,8 +43,8 @@ func Interfaces() []Interface {
 			if !ok {
 				continue
 			}
-			ip := ipnet.IP.To4()
-			if ip == nil || ip.IsLinkLocalUnicast() {
+			ip := ipnet.IP
+			if !ip.IsGlobalUnicast() {
 				continue
 			}
 			found := Interface{Name: adapter.Name, IP: ip}
@@ -58,7 +60,8 @@ func Interfaces() []Interface {
 
 // Tailscale describes this machine's place on a tailnet.
 type Tailscale struct {
-	IP net.IP
+	IP  net.IP
+	IPs []net.IP
 	// Name is the machine's MagicDNS name, without the trailing dot.
 	Name string
 	// CanCert is true when the tailnet issues HTTPS certificates for Name.
@@ -70,7 +73,7 @@ type Tailscale struct {
 func FindTailscale(ctx context.Context) (t Tailscale, ok bool) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, cli(), "status", "--json").Output()
+	out, err := command(ctx, "status", "--json", "--peers=false").Output()
 	if err != nil {
 		return t, false
 	}
@@ -86,8 +89,11 @@ func FindTailscale(ctx context.Context) (t Tailscale, ok bool) {
 		return t, false
 	}
 	for _, s := range status.Self.TailscaleIPs {
-		if ip := net.ParseIP(s); ip != nil && ip.To4() != nil {
-			t.IP = ip
+		if ip := net.ParseIP(s); ip != nil {
+			t.IPs = append(t.IPs, ip)
+			if t.IP == nil || ip.To4() != nil {
+				t.IP = ip
+			}
 		}
 	}
 	t.Name = strings.TrimSuffix(status.Self.DNSName, ".")
@@ -106,16 +112,171 @@ func Certificate(ctx context.Context, name, dir string) (cert, key string, err e
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	cert, key = filepath.Join(dir, name+".crt"), filepath.Join(dir, name+".key")
-	out, err := exec.CommandContext(ctx, cli(), "cert", "--cert-file", cert, "--key-file", key, name).CombinedOutput()
+	out, err := command(ctx, "cert", "--cert-file", cert, "--key-file", key, name).CombinedOutput()
 	if err != nil {
 		return "", "", errors.New(strings.TrimSpace(string(out)))
 	}
 	return cert, key, nil
 }
 
+// Funnel publishes target until its context is cancelled or the foreground CLI exits.
+// ready reports the configuration accepted by the local daemon. Public DNS may take longer.
+func Funnel(ctx context.Context, name, target string, ready func(string)) error {
+	cfg, err := readServeConfig(ctx)
+	if err != nil {
+		return err
+	}
+	port := ""
+	for _, candidate := range []string{"10000", "8443", "443"} {
+		if !cfg.usesPort(candidate) {
+			port = candidate
+			break
+		}
+	}
+	if port == "" {
+		return errors.New("Tailscale Serve or Funnel already uses ports 443, 8443 and 10000")
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := command(ctx, "funnel", "--bg=false", "--yes", "--https="+port, target)
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start Tailscale Funnel: %w", err)
+	}
+	release, err := tie(cmd)
+	if err != nil {
+		cancel()
+		_ = cmd.Wait()
+		return fmt.Errorf("tie Tailscale Funnel to FujiHDR: %w", err)
+	}
+	defer release()
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	hostPort := net.JoinHostPort(name, port)
+	publicHost := hostPort
+	if port == "443" {
+		publicHost = name
+	}
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	deadline := time.NewTimer(45 * time.Second)
+	defer deadline.Stop()
+	active := false
+	var stateError error
+loop:
+	for {
+		select {
+		case err := <-done:
+			if err == nil {
+				err = errors.New("Tailscale Funnel exited")
+			}
+			if active {
+				return err
+			}
+			return funnelError(err, output.String())
+		case <-ctx.Done():
+			<-done
+			return ctx.Err()
+		case <-deadline.C:
+			stateError = errors.New("Tailscale Funnel did not start within 45 seconds")
+			break loop
+		case <-tick.C:
+			cfg, err := readServeConfig(ctx)
+			switch {
+			case err == nil && cfg.publishes(hostPort, target):
+				if !active {
+					active = true
+					deadline.Stop()
+					ready("https://" + publicHost)
+				}
+			case active && ctx.Err() == nil:
+				if err != nil {
+					stateError = err
+				} else {
+					stateError = errors.New("Tailscale stopped serving the FujiHDR link")
+				}
+				break loop
+			}
+		}
+	}
+	cancel()
+	<-done
+	if active {
+		return stateError
+	}
+	return funnelError(stateError, output.String())
+}
+
+func funnelError(err error, output string) error {
+	if detail := strings.TrimSpace(output); detail != "" {
+		return fmt.Errorf("%w: %s", err, detail)
+	}
+	return err
+}
+
+// serveConfig mirrors the fields Tailscale reports through "funnel status --json".
+type serveConfig struct {
+	TCP map[string]json.RawMessage
+	Web map[string]struct {
+		Handlers map[string]struct{ Proxy string }
+	}
+	AllowFunnel map[string]bool
+	Foreground  map[string]serveConfig
+}
+
+func (c serveConfig) usesPort(port string) bool {
+	if _, exists := c.TCP[port]; exists {
+		return true
+	}
+	for _, f := range c.Foreground {
+		if f.usesPort(port) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c serveConfig) publishes(hostPort, target string) bool {
+	for _, f := range c.Foreground {
+		if f.AllowFunnel[hostPort] && strings.TrimSuffix(f.Web[hostPort].Handlers["/"].Proxy, "/") == target {
+			return true
+		}
+	}
+	return false
+}
+
+func readServeConfig(ctx context.Context) (serveConfig, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	out, err := command(ctx, "funnel", "status", "--json").Output()
+	if err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			return serveConfig{}, funnelError(err, string(exit.Stderr))
+		}
+		return serveConfig{}, err
+	}
+	var cfg serveConfig
+	if err := json.Unmarshal(out, &cfg); err != nil {
+		return serveConfig{}, fmt.Errorf("read Tailscale Funnel status: %w", err)
+	}
+	return cfg, nil
+}
+
+func command(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, cli(), args...)
+	prepare(cmd)
+	return cmd
+}
+
 func cli() string {
 	if p, err := exec.LookPath("tailscale"); err == nil {
 		return p
 	}
-	return filepath.Join(os.Getenv("ProgramFiles"), "Tailscale", "tailscale.exe")
+	if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
+		return filepath.Join(programFiles, "Tailscale", "tailscale.exe")
+	}
+	return "tailscale"
 }

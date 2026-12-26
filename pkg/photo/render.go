@@ -105,13 +105,17 @@ func Analyze(ctx context.Context, w worker.Worker, raf, jpegPath, scratch string
 	if !tags.SRGB {
 		return nil, ErrColorSpace
 	}
+	var s *sdr
+	var jpegErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { s, jpegErr = loadSDR(jpegPath, blockSize) })
 	bins, err := w.Bin(ctx, raf, scratch, blockSize)
+	wg.Wait()
 	if err != nil {
 		return nil, err
 	}
-	s, err := loadSDR(jpegPath, blockSize)
-	if err != nil {
-		return nil, err
+	if jpegErr != nil {
+		return nil, jpegErr
 	}
 	a := &Analysis{JPEG: jpegPath, RAF: raf, Width: s.FullW, Height: s.FullH, Camera: bins, jw: s.RGB.W, jh: s.RGB.H}
 	jpegLum := lumaPlane(s.RGB)
@@ -190,7 +194,7 @@ func (a *Analysis) Render(ctx context.Context, w worker.Worker, recipe Recipe, o
 		}
 		base = filepath.Join(scratch, "base.jpg")
 		defer os.Remove(base)
-		if err := a.writeRecovered(curve, fine, base); err != nil {
+		if err := a.writeRecovered(curve, float32(recipe.Recover), fine, base); err != nil {
 			return res, err
 		}
 	}

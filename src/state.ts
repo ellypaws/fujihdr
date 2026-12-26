@@ -4,8 +4,9 @@ import type {
   Device,
   FolderListing,
   Geotags,
+  LibraryFolder,
   Mode,
-  Pairing,
+  PairingLinks,
   Place,
   PlaceScope,
   Queue,
@@ -66,7 +67,11 @@ export const cycleTheme = (): void => {
 };
 
 effect(() => {
-  document.documentElement.dataset.theme = theme.value;
+  const root = document.documentElement;
+  root.classList.add("changing-theme");
+  root.dataset.theme = theme.value;
+  void root.offsetWidth;
+  requestAnimationFrame(() => root.classList.remove("changing-theme"));
 });
 
 export const path = signal(location.pathname);
@@ -96,8 +101,7 @@ effect(() => {
 
 /** Every photograph in the library in the order they were taken, null until the server has sent them. */
 export const assets = signal<Asset[] | null>(null);
-/** Why the server could not read the library folder, or "". */
-export const libraryError = signal("");
+export const libraryFolders = signal<LibraryFolder[]>([]);
 
 /** The day whose photographs are on screen: the open photograph's, or the one in the address. "" on the shelf. */
 export const openDay = computed(() => {
@@ -113,10 +117,19 @@ effect(() => {
 });
 
 /** The library folder this device's shelf is narrowed to, or "" for every folder. */
-export const scope = signal(read("folder") ?? "");
-effect(() => write("folder", scope.value));
+export const scope = signal(read("libraryFolder") ?? "");
+export const sortBy = signal("capture");
+export const subject = signal("all");
+export const hidePeople = signal(false);
+effect(() => write("libraryFolder", scope.value));
+export const showNames = signal(read("showNames") === "on");
+effect(() => write("showNames", showNames.value ? "on" : "off"));
+export const denseGrid = signal(read("dense") === "on");
+effect(() => write("dense", denseGrid.value ? "on" : "off"));
+export const loadProblem = signal("");
 /** True in the browser on the computer running the server, null until the server has said. */
 export const desktop = signal<boolean | null>(null);
+export const insecure = signal(false);
 export const mode = signal<Mode>("hdr");
 export const queue = signal<Queue>({ jobs: [], paused: false });
 /** Null until the server has sent them. */
@@ -183,12 +196,12 @@ export const setLinked = (on: boolean): void =>
 export const open = (id: string, replace = false): void => navigate(id ? photoPath(id) : behind(), replace);
 
 export const upsert = (next: Asset): void => {
-  assets.value = assets.value?.map((a) => (a.id === next.id ? next : a)) ?? null;
+  assets.value = assets.value?.map((a) => (a.id === next.id && a.version === next.version ? next : a)) ?? null;
 };
 
 export class ApiError extends Error {}
 
-const call = async (url: string, init?: RequestInit): Promise<Response> => {
+export const call = async (url: string, init?: RequestInit): Promise<Response> => {
   const res = await fetch(url, init);
   if (res.ok) return res;
   const body: unknown = await res.json().catch(() => null);
@@ -207,22 +220,28 @@ export const loadSnapshot = async (): Promise<void> => {
   loading = controller;
   try {
     const snap = await request<Snapshot>("/api/v1/snapshot", { signal: controller.signal });
+    if (controller.signal.aborted) return;
     batch(() => {
+      loadProblem.value = "";
       assets.value = snap.assets;
-      libraryError.value = snap.libraryError ?? "";
+      libraryFolders.value = snap.libraryFolders;
       queue.value = snap.queue;
       settings.value = snap.settings;
       maxConcurrency.value = snap.maxConcurrency;
       geotags.value = snap.geotags;
       desktop.value = snap.desktop;
+      insecure.value = snap.insecure;
       if (unanswered > 0 || snap.view.rev < held.rev) return;
       held = snap.view;
-      // The computer keeps its own view and reports it. Other devices take the shared one.
-      if (!snap.desktop && linked.value) adopt(snap.view);
+      // Every browser takes the shared view. A restarted server has none yet, so the first
+      // browser to reconnect restores its own.
+      if (linked.value && snap.view.rev > 0) adopt(snap.view);
     });
     report();
   } catch (err) {
-    if (!controller.signal.aborted) throw err;
+    if (!controller.signal.aborted) {
+      loadProblem.value = err instanceof ApiError ? err.message : "Could not reach FujiHDR.";
+    }
   }
 };
 
@@ -259,6 +278,14 @@ export const clearQueue = (): Promise<void> => post("/api/v1/queue", undefined, 
 export const skipJob = (id: string): Promise<void> => post(`/api/v1/queue/jobs/${id}/skip`);
 export const retryJob = (id: string): Promise<void> => post(`/api/v1/queue/jobs/${id}/retry`);
 export const saveSettings = (next: Settings): Promise<void> => post("/api/v1/settings", next, "PUT");
+export const addLibraryFolder = async (path: string): Promise<void> => {
+  await post("/api/v1/library-folders", { path });
+  await loadSnapshot();
+};
+export const removeLibraryFolder = async (id: string): Promise<void> => {
+  await post(`/api/v1/library-folders/${id}`, undefined, "DELETE");
+  await loadSnapshot();
+};
 export const revealExports = (): Promise<void> => post("/api/v1/export/reveal");
 
 export const setSkip = (id: string, skip: boolean): Promise<void> =>
@@ -290,12 +317,29 @@ export const listFolders = (path: string, signal: AbortSignal): Promise<FolderLi
     signal,
   });
 
+export const networkChanged = signal(0);
+
 /** The network whose pairing code the computer shows, kept between visits. */
 export const pairingNetwork = signal(read("network") ?? "");
 effect(() => write("network", pairingNetwork.value));
 
-export const pair = (signal: AbortSignal): Promise<{ options: Pairing[]; expires: string }> =>
-  request("/api/v1/pair", { method: "POST", signal });
+/** The https address a reverse proxy such as cloudflared serves this computer at, kept between visits. */
+export const publicAddress = signal(read("public") ?? "");
+effect(() => write("public", publicAddress.value));
+
+export const pair = (signal: AbortSignal, publicAddress: string): Promise<PairingLinks> =>
+  request("/api/v1/pair", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ public: publicAddress }),
+    signal,
+  });
+
+export const setShareAccess = (network: string, address: string, open: boolean): Promise<void> =>
+  post("/api/v1/share-access", { network, address, open }, "PUT");
+
+export const setFunnel = (enabled: boolean): Promise<void> =>
+  post("/api/v1/funnel", undefined, enabled ? "POST" : "DELETE");
 
 export const listDevices = (signal: AbortSignal): Promise<Device[]> => request("/api/v1/devices", { signal });
 
@@ -329,6 +373,9 @@ const receive = (m: ServerMessage): void => {
     case "presence":
     case "devices.changed":
       devicesChanged.value++;
+      break;
+    case "network.changed":
+      networkChanged.value++;
       break;
     case "queue":
       queue.value = m.queue;
@@ -364,6 +411,7 @@ export const connect = (): void => {
     held = { ...held, rev: 0 };
     unanswered = 0;
     connected.value = true;
+    networkChanged.value++;
     // Anything missed while disconnected is in the snapshot.
     void loadSnapshot();
   };

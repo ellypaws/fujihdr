@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -20,7 +21,7 @@ type message struct {
 	View  *view           `json:"view,omitempty"`
 	// Own marks the "view.changed" that answers the receiver's own "view.set".
 	Own bool `json:"own,omitempty"`
-	// Phones is how many paired devices have the app open.
+	// Phones is how many browsers other than the one on this computer have the app open.
 	Phones   *int      `json:"phones,omitempty"`
 	Queue    *queue    `json:"queue,omitempty"`
 	Job      *job      `json:"job,omitempty"`
@@ -36,8 +37,12 @@ type hub struct {
 
 type client struct {
 	send chan []byte
-	// device is the paired device's ID, empty for the desktop.
-	device string
+	// device is the paired device's ID, empty for the desktop and for a visitor let in by
+	// Insecure.
+	device    string
+	openShare string
+	// remote is true for every browser other than the one on this computer.
+	remote bool
 	// drop closes the connection.
 	drop context.CancelFunc
 }
@@ -70,7 +75,7 @@ func (h *hub) presence() {
 	var phones int
 	h.mu.Lock()
 	for c := range h.clients {
-		if c.device != "" {
+		if c.remote {
 			phones++
 		}
 	}
@@ -102,15 +107,39 @@ func (h *hub) drop(device string) {
 	}
 }
 
+func (h *hub) dropShare(origin string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.clients {
+		if c.openShare == origin {
+			c.drop()
+		}
+	}
+}
+
 func (h *hub) broadcast(m message) {
 	data, err := json.Marshal(m)
 	if err != nil {
 		return
 	}
+	remote := data
+	if m.Settings != nil {
+		chosen := *m.Settings
+		chosen.Folder = ""
+		m.Settings = &chosen
+		remote, err = json.Marshal(m)
+		if err != nil {
+			return
+		}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for c := range h.clients {
-		c.push(data)
+		if c.remote {
+			c.push(remote)
+		} else {
+			c.push(data)
+		}
 	}
 }
 
@@ -137,8 +166,8 @@ func (h *hub) view(v view, from *client) {
 
 func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	device, _ := s.devices.find(r)
-	desktop := isDesktop(r)
-	conn, err := websocket.Accept(w, r, nil)
+	remote := !onComputer(r)
+	conn, err := websocket.Accept(w, r, new(websocket.AcceptOptions{InsecureSkipVerify: s.cfg.Insecure}))
 	if err != nil {
 		return
 	}
@@ -146,12 +175,25 @@ func (s *Server) socket(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	c := new(client{send: make(chan []byte, 64), drop: cancel})
-	if !desktop {
-		c.device = device
+	c := new(client{send: make(chan []byte, 64), drop: cancel, device: device, remote: remote})
+	if remote && device == "" && !s.cfg.Insecure {
+		s.mu.Lock()
+		if !s.openShareLocked(r) {
+			s.mu.Unlock()
+			return
+		}
+		c.openShare = requestOrigin(r)
+		s.hub.add(c)
+		s.mu.Unlock()
+	} else {
+		s.hub.add(c)
 	}
-	s.hub.add(c)
 	defer s.hub.remove(c)
+	if remote {
+		from := visitor(r)
+		slog.Info("browser connected", "from", from, "device", device)
+		defer slog.Info("browser left", "from", from)
+	}
 
 	go func() {
 		defer cancel()

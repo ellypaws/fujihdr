@@ -3,15 +3,14 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { TargetedKeyboardEvent } from "preact";
-import { CornerLeftUp, Folder, FolderSearch, HardDrive, LoaderCircle, X } from "lucide-preact";
+import { ArrowRight, ArrowUp, Folder, FolderPlus, HardDrive, LoaderCircle, X } from "lucide-preact";
 import { asDirectory, browsePath, filterEntries, sortEntries, tabCompletion } from "./folders.ts";
-import { ApiError, listFolders, saveSettings, settings } from "./state.ts";
-import type { FolderEntry } from "./types.ts";
+import { addLibraryFolder, ApiError, libraryFolders, listFolders, removeLibraryFolder } from "./state.ts";
+import type { FolderListing } from "./types.ts";
+import "./folder-browser.css";
 
 /** What the server said is inside the folder `of`, or why it could not say. */
-type Listing = { of: string } & ({ path: string; entries: FolderEntry[] } | { error: string });
-
-type Row = { up: string } | { entry: FolderEntry };
+type Listing = { of: string } & (FolderListing | { error: string });
 
 type Props = {
   title: string;
@@ -20,6 +19,7 @@ type Props = {
   /** True when a folder that does not exist yet may be chosen, to be made. */
   creates?: boolean;
   note?: string;
+  chooseLabel?: string;
   /** Resolves once the folder is taken. A rejection is shown and the browser stays open. */
   onChoose: (folder: string) => Promise<void>;
   onClose: () => void;
@@ -27,7 +27,7 @@ type Props = {
 
 const reason = (err: unknown): string => (err instanceof ApiError ? err.message : "The server did not answer.");
 
-export function FolderBrowser({ title, folder, creates = false, note, onChoose, onClose }: Props) {
+export function FolderBrowser({ title, folder, creates = false, note, chooseLabel = "Choose folder", onChoose, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
@@ -49,7 +49,9 @@ export function FolderBrowser({ title, folder, creates = false, note, onChoose, 
   useEffect(() => {
     const controller = new AbortController();
     listFolders(directory, controller.signal).then(
-      (found) => setListing({ of: directory, path: found.path, entries: sortEntries(found.entries) }),
+      (found) => {
+        if (!controller.signal.aborted) setListing({ ...found, of: directory, entries: sortEntries(found.entries) });
+      },
       (err: unknown) => {
         if (!controller.signal.aborted) setListing({ of: directory, error: reason(err) });
       },
@@ -68,15 +70,12 @@ export function FolderBrowser({ title, folder, creates = false, note, onChoose, 
   const current = listing?.of === directory ? listing : null;
   const found = current && "entries" in current ? current : null;
   const { visible, exact } = filterEntries(found?.entries ?? [], browse.filter);
-  const rows: Row[] = [
-    ...(browse.parent === null ? [] : [{ up: browse.parent }]),
-    ...visible.map((entry) => ({ entry })),
-  ];
-  const active = highlight < rows.length ? highlight : -1;
+  const parent = found ? found.parent : browse.parent;
+  const active = highlight < visible.length ? highlight : -1;
 
   useEffect(() => {
     if (active >= 0) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+  }, [active, listId]);
 
   // What Choose takes: the folder listed, the one whose name is typed in full, or one to be made.
   let target = "";
@@ -84,9 +83,9 @@ export function FolderBrowser({ title, folder, creates = false, note, onChoose, 
   if (directory !== "") {
     if (browse.filter === "") {
       if (found) [target, exists] = [found.path, true];
-      else if (current) target = query.trim();
+      else if (current) target = query;
     } else if (exact) [target, exists] = [exact.path, true];
-    else if (current) target = query.trim();
+    else if (current) target = query;
   }
   const canChoose = target !== "" && (exists || creates) && !busy;
 
@@ -98,7 +97,7 @@ export function FolderBrowser({ title, folder, creates = false, note, onChoose, 
     input.current?.focus();
   };
 
-  const enter = (row: Row): void => go("up" in row ? row.up : asDirectory(row.entry.path));
+  const enter = (path: string): void => go(asDirectory(path));
 
   const choose = (): void => {
     if (!canChoose) return;
@@ -115,31 +114,29 @@ export function FolderBrowser({ title, folder, creates = false, note, onChoose, 
 
   const onKeyDown = (e: TargetedKeyboardEvent<HTMLInputElement>): void => {
     if (e.isComposing) return;
-    const row = rows[active];
+    const row = visible[active];
     if (e.key === "Enter") {
       e.preventDefault();
-      if (row && !e.ctrlKey && !e.metaKey) enter(row);
+      if (e.ctrlKey || e.metaKey) choose();
+      else if (row) enter(row.path);
+      else if (directory !== "" && browse.filter !== "") enter(exact?.path ?? query);
       else choose();
+      return;
+    }
+    if (e.altKey && e.key === "ArrowUp" && parent !== null) {
+      e.preventDefault();
+      enter(parent);
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      setHighlight(e.key === "ArrowDown" ? Math.min(active + 1, rows.length - 1) : Math.max(active - 1, -1));
+      setHighlight(e.key === "ArrowDown" ? Math.min(active + 1, visible.length - 1) : Math.max(active - 1, -1));
       return;
     }
-    if (e.key !== "Tab") return;
-    if (row) {
-      e.preventDefault();
-      enter(row);
-      return;
-    }
+    if (e.key !== "Tab" || browse.filter === "") return;
     const completion = tabCompletion(visible, browse.filter);
-    if (!completion) {
-      // Nothing to complete yet. Tab is kept, so typing ahead of the listing does not leave the field.
-      if (!current) e.preventDefault();
-      return;
-    }
+    if (!completion) return;
     e.preventDefault();
     go("entry" in completion ? asDirectory(completion.entry.path) : directory + completion.prefix);
   };
@@ -161,44 +158,64 @@ export function FolderBrowser({ title, folder, creates = false, note, onChoose, 
           <X />
         </button>
       </header>
-      <input
-        ref={input}
-        class="path-input"
-        type="text"
-        role="combobox"
-        aria-label="Folder path"
-        aria-expanded="true"
-        aria-controls={listId}
-        aria-autocomplete="list"
-        aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
-        autofocus
-        autocomplete="off"
-        spellcheck={false}
-        value={query}
-        onInput={(e) => {
-          setHighlight(-1);
-          setFailure(null);
-          setQuery(e.currentTarget.value);
-        }}
-        onKeyDown={onKeyDown}
-      />
-      <div class="folders">
+      <div class="folder-navigation">
+        <button type="button" class="icon" aria-label="Locations" title="Locations"
+          disabled={query === "" || busy} onClick={() => go("")}
+        >
+          <HardDrive />
+        </button>
+        <button type="button" class="icon" aria-label="Parent folder" title="Parent folder"
+          disabled={parent === null || busy} onClick={() => enter(parent ?? "")}
+        >
+          <ArrowUp />
+        </button>
+        <input
+          ref={input}
+          class="path-input"
+          type="text"
+          role="combobox"
+          aria-label="Folder path"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
+          autofocus
+          autocomplete="off"
+          spellcheck={false}
+          placeholder="Enter a folder path"
+          disabled={busy}
+          value={query}
+          onInput={(e) => {
+            setHighlight(-1);
+            setFailure(null);
+            setQuery(e.currentTarget.value);
+          }}
+          onKeyDown={onKeyDown}
+        />
+        <button type="button" class="icon" aria-label="Open path" title="Open path"
+          disabled={!directory || !browse.filter || busy} onClick={() => enter(exact?.path ?? query)}
+        >
+          <ArrowRight />
+        </button>
+      </div>
+      <div class="folders" aria-busy={!current}>
         <ul id={listId} role="listbox" aria-label="Folders">
-          {rows.map((row, i) => (
+          {visible.map((entry, i) => (
             <li
-              key={"up" in row ? ".." : row.entry.path}
+              key={entry.path}
               id={`${listId}-${i}`}
               role="option"
               aria-selected={i === active}
               // Keeps the caret in the path while a folder is entered.
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => enter(row)}
+              onClick={() => !busy && enter(entry.path)}
             >
-              {"up" in row ? <CornerLeftUp /> : directory === "" ? <HardDrive /> : <Folder />}
-              <span>{"up" in row ? ".." : row.entry.name}</span>
+              {directory === "" ? <HardDrive /> : <Folder />}
+              <span>{entry.name}</span>
             </li>
           ))}
         </ul>
+        {!current && <p class="note" role="status">Loading folders…</p>}
         {none && <p class="note">{none}</p>}
         {trouble && (
           <p class="note" role="alert">
@@ -210,28 +227,79 @@ export function FolderBrowser({ title, folder, creates = false, note, onChoose, 
         {note && <p class="note">{note}</p>}
         <button type="button" class="text" disabled={!canChoose} onClick={choose}>
           {busy && <LoaderCircle class="spin" />}
-          {exists || !creates ? "Choose" : "Create folder"}
+          {exists || !creates ? chooseLabel : "Create folder"}
         </button>
       </footer>
     </dialog>
   );
 }
 
-export function LibraryButton() {
-  const [open, setOpen] = useState(false);
-  const chosen = settings.value;
+export function LibraryDialog({ onClose }: { onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const roots = libraryFolders.value;
+
+  useEffect(() => dialog.current?.showModal(), []);
+
+  const remove = async (id: string): Promise<void> => {
+    setRemoving(id);
+    setFailure(null);
+    try {
+      await removeLibraryFolder(id);
+    } catch (err) {
+      setFailure(reason(err));
+    } finally {
+      setRemoving(null);
+    }
+  };
+
   return (
     <>
-      <button type="button" class="icon" aria-label="Library folder" onClick={() => setOpen(true)}>
-        <FolderSearch />
-      </button>
-      {open && chosen && (
+      <dialog ref={dialog} class="sheet library-folders" aria-label="Library folders" onClose={onClose}>
+        <header>
+          <h2>Library folders</h2>
+          <button type="button" class="icon" aria-label="Close" onClick={() => dialog.current?.close()}>
+            <X />
+          </button>
+        </header>
+        <ul class="library-roots">
+          {roots.map((root) => (
+            <li key={root.id}>
+              <Folder aria-hidden="true" />
+              <div>
+                <span>{root.name}</span>
+                <bdi title={root.path}>{root.path}</bdi>
+                {root.unavailable && <span class="note">Unavailable</span>}
+              </div>
+              <button
+                type="button"
+                class="text"
+                aria-label={`Remove ${root.path ?? root.name}`}
+                disabled={removing !== null}
+                onClick={() => void remove(root.id)}
+              >
+                {removing === root.id && <LoaderCircle class="spin" />}
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+        {failure && <p class="note" role="alert">{failure}</p>}
+        <footer>
+          <button type="button" class="text" onClick={() => setAdding(true)} disabled={removing !== null}>
+            <FolderPlus /> Add folder
+          </button>
+        </footer>
+      </dialog>
+      {adding && (
         <FolderBrowser
-          title="Library"
-          folder={chosen.library}
-          note="Photographs in this folder and the folders inside it are shown."
-          onChoose={(library) => saveSettings({ ...chosen, library })}
-          onClose={() => setOpen(false)}
+          title="Add library folder"
+          folder={roots.findLast((root) => !root.unavailable)?.path ?? ""}
+          chooseLabel="Add folder"
+          onChoose={addLibraryFolder}
+          onClose={() => setAdding(false)}
         />
       )}
     </>

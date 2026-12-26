@@ -1,0 +1,104 @@
+.phone-sheet {
+  width: min(390px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+}
+
+.phone-actions,
+.phone-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.phone-network {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.phone-network select {
+  margin-top: 0;
+}
+
+.phone-network-name {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.phone-access {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+  font-size: 13px;
+}
+
+.phone-access legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+
+.phone-access label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.phone-access input {
+  margin: 0;
+  accent-color: var(--fg);
+}
+
+.phone-sheet .phone-direction {
+  margin-block: 12px;
+}
+
+.phone-sheet .phone-qr {
+  width: min(100%, 230px);
+  margin-inline: auto;
+}
+
+.phone-link {
+  margin-top: 12px;
+}
+
+.phone-link .path-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.phone-link .text {
+  flex: none;
+}
+
+.phone-sharing {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.phone-sharing summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.phone-sharing p {
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.phone-proxy {
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+.phone-proxy summary {
+  cursor: pointer;
+}

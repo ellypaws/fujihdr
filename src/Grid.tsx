@@ -1,12 +1,12 @@
-import { useEffect, useRef } from "preact/hooks";
-import { ArrowLeft, Check, EyeOff } from "lucide-preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { ArrowLeft, Captions, Check, EyeOff, Grid3X3, Play } from "lucide-preact";
 import { canRender, formatDay, wanted } from "./albums.ts";
 import { LinkButton, ThemeButton } from "./Controls.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
 import { PlaceButton } from "./Places.tsx";
 import { act, QueueButton } from "./Queue.tsx";
 import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
-import { desktop, enqueue, modalOpen, navigate, open, photoPath, picked, queueOpen } from "./state.ts";
+import { denseGrid, desktop, enqueue, modalOpen, navigate, open, photoPath, picked, queueOpen, showNames } from "./state.ts";
 import { cover, morph, stage } from "./transition.ts";
 import { thumbUrl, type Asset } from "./types.ts";
 
@@ -18,8 +18,34 @@ type Props = {
   covered: boolean;
 };
 
-/** One day's photographs. */
+function masonry(list: Asset[], width: number, names: boolean, dense: boolean) {
+  const gap = width < 600 ? 4 : 8;
+  const columns = Math.max(dense ? 3 : 2, Math.floor((width + gap) / ((dense ? 144 : 240) + gap)));
+  const size = (width - gap * (columns - 1)) / columns;
+  const bottom = Array.from({ length: columns }, () => 0);
+  const positions = list.map((asset) => {
+    const top = Math.min(...bottom);
+    const column = bottom.indexOf(top);
+    const ratio = asset.width && asset.height ? asset.height / asset.width : asset.video ? 9 / 16 : 2 / 3;
+    bottom[column] = top + size * ratio + gap + (names ? 26 : 0);
+    return { top: `${top}px`, left: `${column * (size + gap)}px`, width: `${size}px`, "--ratio": String(1 / ratio) };
+  });
+  return { positions, height: Math.max(...bottom) };
+}
+
 export function Grid({ day, list, covered }: Props) {
+  const grid = useRef<HTMLUListElement>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = grid.current;
+    if (!el) return;
+    setWidth(el.clientWidth);
+    const observer = new ResizeObserver(() => setWidth(el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const names = showNames.value;
+  const layout = masonry(list, Math.max(width, 10), names, denseGrid.value);
   const chosen = picked.value;
   const picking = chosen !== null;
   /** Where a shift-click's range starts. */
@@ -105,12 +131,32 @@ export function Grid({ day, list, covered }: Props) {
               <ArrowLeft />
             </button>
             <h1>{formatDay(day)}</h1>
-            <span class="count total">{list.length === 1 ? "1 photograph" : `${list.length} photographs`}</span>
+            <span class="count total">{list.length === 1 ? "1 item" : `${list.length} items`}</span>
             <span class="spacer" />
+            <button
+              type="button"
+              class="icon latch"
+              title="Compact grid"
+              aria-label="Compact grid"
+              aria-pressed={denseGrid.value}
+              onClick={() => (denseGrid.value = !denseGrid.value)}
+            >
+              <Grid3X3 />
+            </button>
+            <button
+              type="button"
+              class="icon latch"
+              title="Show file names"
+              aria-label="Show file names"
+              aria-pressed={names}
+              onClick={() => (showNames.value = !names)}
+            >
+              <Captions />
+            </button>
             <PlaceButton scope={{ kind: "day", day }} named />
             {list.some(canRender) && (
               <button type="button" class="text" onClick={() => (picked.value = new Set())}>
-                Select
+                Pick photos
               </button>
             )}
             <QueueButton />
@@ -121,13 +167,14 @@ export function Grid({ day, list, covered }: Props) {
         )}
       </header>
       {list.length === 0 ? (
-        <p class="empty">No photographs from this day.</p>
+        <p class="empty">No photos or videos from this day.</p>
       ) : (
-        <ul class="grid">
+        <ul ref={grid} class="grid" style={{ height: `${layout.height}px` }}>
           {list.map((a, at) => (
-            <li key={a.id}>
+            <li key={a.id} style={layout.positions[at]}>
               <a
                 href={photoPath(a.id)}
+                aria-label={a.video ? `Play ${a.name}` : a.name}
                 data-id={a.id}
                 data-skip={a.skip || undefined}
                 role={chosen ? "checkbox" : undefined}
@@ -149,8 +196,17 @@ export function Grid({ day, list, covered }: Props) {
                   pick(at, e.shiftKey);
                 }}
               >
-                <span class="tile">
+                <span class="tile" data-subject={a.subjects?.animal ? "animal" : a.subjects?.person ? "person" : undefined}>
                   <img src={thumbUrl(a)} loading="lazy" decoding="async" alt="" draggable={false} />
+                  {(a.subjects?.animal || a.subjects?.person) && (
+                    <span class="subject-label">{a.subjects.animal ? a.subjects.person ? "Animal and person" : "Animal" : "Person"}</span>
+                  )}
+                  {a.video && (
+                    <span class="movie-mark" aria-hidden="true">
+                      <Play />
+                      {a.transfer === "arib-std-b67" && "HLG"}
+                    </span>
+                  )}
                   {chosen && canRender(a) && (
                     <span class="pick">
                       <Check />
@@ -162,10 +218,12 @@ export function Grid({ day, list, covered }: Props) {
                     </span>
                   )}
                 </span>
-                <span class="caption">
-                  <span>{a.name}</span>
-                  {a.hdr && <span class="peak">+{a.hdr.peakStops.toFixed(1)} stops</span>}
-                </span>
+                {names && (
+                  <span class="caption">
+                    <span>{a.name}</span>
+                    {a.hdr && <span class="peak">+{a.hdr.peakStops.toFixed(1)} stops</span>}
+                  </span>
+                )}
               </a>
             </li>
           ))}

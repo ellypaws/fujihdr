@@ -1,0 +1,59 @@
+$ErrorActionPreference='Stop'
+$env:CGO_ENABLED='0'
+$PSNativeCommandUseErrorActionPreference=$true
+$root=Split-Path -Parent $PSScriptRoot
+Set-Location -LiteralPath $root
+if(git status --porcelain){throw 'Build from a clean checkout before packaging.'}
+$mod=go env GOMODCACHE
+$goroot=go env GOROOT
+function Add-PackageFile($zip,$src,$dest){
+ [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Resolve-Path -LiteralPath $src).Path,$dest,[IO.Compression.CompressionLevel]::Optimal)
+}
+function Open-Package($name) {
+ $file=[IO.File]::Create("$root/bin/$name.zip")
+ [IO.Compression.ZipArchive]::new($file,[IO.Compression.ZipArchiveMode]::Create,$false)
+}
+$files=git ls-files --cached
+$src=Open-Package 'FujiHDR-source'
+try {
+ foreach($f in $files) {
+  if($f -notmatch '^((cmd|pkg|src|native|scripts|notices)/.+|\.gitignore|README.md|package.json|tsconfig.json|bun.lock|go.mod|go.sum|embed.go)$' -or $f -match '\.(jpg|raf|jpeg|png|mp4|tsbuildinfo|pem|key|env|zip|exe|log)$'){throw "unexpected file $f"}
+  Add-PackageFile $src $f $f
+ }
+}finally{$src.Dispose()}
+$third=@{
+ 'Go'="$goroot/LICENSE"
+ 'websocket'="$mod/github.com/coder/websocket@v1.8.15/LICENSE.txt"
+ 'go-qrcode'="$mod/github.com/skip2/go-qrcode@v0.0.0-20200617195104-da1b6568686e/LICENSE"
+ 'x-sys'="$mod/golang.org/x/sys@v0.51.0/LICENSE"
+ 'libheif'='.toolchain/src/libheif/COPYING'
+ 'libjpeg-turbo'='.toolchain/src/libjpeg-turbo/LICENSE.md'
+ 'ijg'='.toolchain/src/libjpeg-turbo/README.ijg'
+ 'LibRaw'='.toolchain/src/LibRaw/LICENSE.LGPL'
+ 'kvazaar'='.toolchain/src/kvazaar/LICENSE'
+ 'libultrahdr'='.toolchain/src/libultrahdr/LICENSE'
+ 'adobe-gain-map'='.toolchain/src/libultrahdr/adobe-hdr-gain-map-license/NOTICE'
+ 'image-io'='.toolchain/src/libultrahdr/third_party/image_io/LICENSE'
+}
+foreach($lib in 'preact','@preact/signals','@preact/signals-core','leaflet','lucide-preact'){$third[$lib.Replace('/','-')]="node_modules/$lib/LICENSE"}
+$zip=Open-Package 'FujiHDR-windows-x64'
+try {
+ foreach($exe in 'fujihdr.exe','image-worker.exe'){Add-PackageFile $zip "bin/$exe" $exe}
+ foreach($name in 'README.md','scripts/subjects.py','notices/T3-Code.txt','notices/React-Bits.md'){Add-PackageFile $zip $name $name}
+ foreach($e in $third.GetEnumerator()){Add-PackageFile $zip $e.Value "notices/$($e.Key).txt"}
+ Add-PackageFile $zip 'bin/FujiHDR-source.zip' 'source/FujiHDR-source.zip'
+ foreach($lib in 'libheif','LibRaw') {
+  $tree=".toolchain/src/$lib"
+  foreach($f in (git -C $tree ls-files)){
+   if(Test-Path -LiteralPath "$tree/$f" -PathType Leaf){Add-PackageFile $zip "$tree/$f" "source/$lib/$f"}
+  }
+ }
+}finally{$zip.Dispose()}
+foreach($p in 'bin/FujiHDR-windows-x64.zip','bin/FujiHDR-source.zip'){
+ $check=[IO.Compression.ZipFile]::OpenRead((Resolve-Path $p))
+ try {
+  $bad=$check.Entries | Where-Object { $_.FullName -match '(^|/)(\.git|\.agents|data|picks.json|\.env|catalog.json|DSCF[0-9]+\.)' -and $_.FullName -notmatch '^source/(libheif|LibRaw)/' -and $_.FullName -ne '.gitignore' }
+  if($bad){throw $bad.FullName}
+  "$p $($check.Entries.Count) entries, $((Get-Item $p).Length) bytes"
+ }finally{$check.Dispose()}
+}

@@ -1,0 +1,89 @@
+.folder-navigation {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.folder-navigation .path-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+}
+
+.folder-navigation .icon {
+  flex: none;
+  width: 32px;
+}
+
+.browser footer {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.sheet.library-folders {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.library-roots {
+  max-height: 55dvh;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.library-roots li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.library-roots li > svg {
+  width: 16px;
+  flex: none;
+  color: var(--muted);
+}
+
+.library-roots li > div {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.library-roots li bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.library-folders footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.shelf-folders {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 max(16px, env(safe-area-inset-right)) 4px max(16px, env(safe-area-inset-left));
+  color: var(--muted);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.shelf-folders .select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+}
+
+.library-empty p {
+  margin: 0 0 12px;
+}

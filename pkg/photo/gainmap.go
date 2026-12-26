@@ -9,7 +9,7 @@ import (
 )
 
 // gainMapScale is how many camera JPEG pixels one gain map pixel covers per side.
-const gainMapScale = 4
+const gainMapScale = 2
 
 // rawSaturation is the log2 RAW luminance of a neutral patch at sensor saturation.
 const rawSaturation = 0.0
@@ -59,12 +59,12 @@ func planGain(rawLum []float32, jw, jh, fullW, fullH int, resp *response, recipe
 
 	g := gainPlan{W: fullW / gainMapScale, H: fullH / gainMapScale}
 	g.Stops = make([]float32, g.W*g.H)
-	// Gain map pixel centers land at (4i+2, 4j+2) in JPEG pixels, block centers at (3x+1.5, 3y+1.5).
-	ratio := float64(gainMapScale) / blockSize
+	// Match pixel centers across the entire frame, including partial edge blocks.
+	ratioX, ratioY := float64(fullW)/float64(g.W)/blockSize, float64(fullH)/float64(g.H)/blockSize
 	rows(g.H, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			for x := range g.W {
-				g.Stops[y*g.W+x] = blocks.sample((float64(x)+0.5)*ratio-0.5, (float64(y)+0.5)*ratio-0.5, 0)
+				g.Stops[y*g.W+x] = blocks.sample((float64(x)+0.5)*ratioX-0.5, (float64(y)+0.5)*ratioY-0.5, 0)
 			}
 		}
 	})
@@ -86,7 +86,7 @@ func (g gainPlan) write(path string) error {
 		return err
 	}
 	w := bufio.NewWriter(f)
-	if err := jpeg.Encode(w, img, &jpeg.Options{Quality: 90}); err != nil {
+	if err := jpeg.Encode(w, img, new(jpeg.Options{Quality: 95})); err != nil {
 		f.Close()
 		return err
 	}

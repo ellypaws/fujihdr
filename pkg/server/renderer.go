@@ -23,7 +23,7 @@ import (
 
 // pipeline is part of every rendering's hash. Raise it when the same inputs would now
 // produce a different file.
-const pipeline = "4"
+const pipeline = "6"
 
 const (
 	thumbSide = 640
@@ -70,6 +70,8 @@ type renderer struct {
 	renders    flight[*rendering]
 	heics      flight[string]
 	thumbnails flight[string]
+	movies     flight[string]
+	videoSlots chan struct{}
 
 	mu     sync.Mutex
 	recent []analysed
@@ -85,13 +87,14 @@ type analysed struct {
 func newRenderer(ctx context.Context, w worker.Worker, data string) *renderer {
 	cpus := runtime.NumCPU()
 	return new(renderer{
-		ctx:     ctx,
-		worker:  w,
-		dir:     filepath.Join(data, "derivatives"),
-		thumbs:  filepath.Join(data, "thumbs"),
-		scratch: filepath.Join(data, "scratch"),
-		heavy:   make(chan struct{}, min(max(cpus/2, 2), 8)),
-		light:   make(chan struct{}, max(cpus, 2)),
+		ctx:        ctx,
+		worker:     w,
+		dir:        filepath.Join(data, "derivatives"),
+		thumbs:     filepath.Join(data, "thumbs"),
+		scratch:    filepath.Join(data, "scratch"),
+		heavy:      make(chan struct{}, min(max(cpus/2, 2), 8)),
+		light:      make(chan struct{}, max(cpus, 2)),
+		videoSlots: make(chan struct{}, 2),
 	})
 }
 
@@ -154,7 +157,7 @@ func (rd *renderer) widest() int {
 // sourceKey changes whenever either file of a photograph is replaced.
 func sourceKey(a library.Asset) string {
 	var b strings.Builder
-	for _, file := range []string{a.JPEG, a.RAF} {
+	for _, file := range []string{a.Source, a.RAF} {
 		if info, err := os.Stat(file); err == nil {
 			fmt.Fprintf(&b, "%s\x00%d\x00%d\x00", filepath.Base(file), info.Size(), info.ModTime().UnixNano())
 		}
@@ -162,7 +165,7 @@ func sourceKey(a library.Asset) string {
 	return b.String()
 }
 
-func (rd *renderer) hash(a library.Asset, recipe photo.Recipe) string {
+func renderHash(pipeline string, a library.Asset, recipe photo.Recipe) string {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s%g\x00%g\x00%g\x00%t", pipeline, sourceKey(a), recipe.Strength, recipe.HeadroomStops, recipe.Recover, recipe.Develops()))
 	return hex.EncodeToString(sum[:8])
 }
@@ -193,7 +196,7 @@ func (rd *renderer) load(id, hash string) *rendering {
 
 // cached returns the rendering already on disk for a recipe, or nil.
 func (rd *renderer) cached(a library.Asset, recipe photo.Recipe) *rendering {
-	return rd.load(a.ID, rd.hash(a, recipe))
+	return rd.load(a.ID, renderHash(pipeline, a, recipe))
 }
 
 // analysis measures a pair once and remembers the result for the recipes that follow.
@@ -213,7 +216,7 @@ func (rd *renderer) analysis(ctx context.Context, a library.Asset) (*photo.Analy
 			return nil, err
 		}
 		defer os.RemoveAll(scratch)
-		an, err := photo.Analyze(rd.ctx, rd.worker, a.RAF, a.JPEG, scratch)
+		an, err := photo.Analyze(rd.ctx, rd.worker, a.RAF, a.Source, scratch)
 		if rd.ctx.Err() != nil {
 			return nil, rd.ctx.Err()
 		}
@@ -301,7 +304,7 @@ func (rd *renderer) warm(a library.Asset) {
 // render returns the gain-map JPEG for a recipe, making it on first use. With verify it also
 // confirms the file through an independent decode.
 func (rd *renderer) render(ctx context.Context, a library.Asset, recipe photo.Recipe, verify bool) (*rendering, error) {
-	hash := rd.hash(a, recipe)
+	hash := renderHash(pipeline, a, recipe)
 	// A caller that joins a render started without verify gets an unchecked file back, and
 	// the second pass then only runs the check.
 	for range 2 {
@@ -440,6 +443,7 @@ func (rd *renderer) prune(id, keep string) {
 		// A file a device is still downloading stays until a later prune.
 		if os.Remove(rd.file(id, o.hash)) == nil {
 			os.Remove(rd.sidecar(id, o.hash))
+			os.Remove(filepath.Join(rd.thumbs, id+"-"+o.hash+".jpg"))
 			heics, _ := filepath.Glob(filepath.Join(dir, o.hash+"*.heic"))
 			for _, heic := range heics {
 				os.Remove(heic)
@@ -448,9 +452,28 @@ func (rd *renderer) prune(id, keep string) {
 	}
 }
 
-// thumb returns the path of a photograph's thumbnail, making it on first use.
-func (rd *renderer) thumb(ctx context.Context, a library.Asset) (string, error) {
-	sum := sha256.Sum256([]byte(sourceKey(a)))
+func (rd *renderer) preview(ctx context.Context, id, hash string) (string, error) {
+	out := filepath.Join(rd.thumbs, id+"-"+hash+".jpg")
+	if _, err := os.Stat(out); err == nil {
+		return out, nil
+	}
+	return rd.thumbnails.do(ctx, out, func() (string, error) {
+		release, ok := rd.take(rd.heavy)
+		if !ok {
+			return "", rd.ctx.Err()
+		}
+		defer release()
+		tmp := out + ".partial"
+		defer os.Remove(tmp)
+		if err := rd.worker.Preview(rd.ctx, rd.file(id, hash), tmp); err != nil {
+			return "", err
+		}
+		return out, os.Rename(tmp, out)
+	})
+}
+
+func (rd *renderer) thumb(ctx context.Context, a *asset) (string, error) {
+	sum := sha256.Sum256([]byte(sourceKey(a.Asset)))
 	out := filepath.Join(rd.thumbs, fmt.Sprintf("%s-%s-%d.jpg", a.ID, hex.EncodeToString(sum[:4]), thumbSide))
 	if _, err := os.Stat(out); err == nil {
 		return out, nil
@@ -461,7 +484,10 @@ func (rd *renderer) thumb(ctx context.Context, a library.Asset) (string, error) 
 			return "", rd.ctx.Err()
 		}
 		defer release()
-		img, err := photo.Thumbnail(a.JPEG, thumbSide)
+		if a.Video {
+			return out, a.poster(rd.ctx, out)
+		}
+		img, err := photo.Thumbnail(a.Source, thumbSide)
 		if err != nil {
 			return "", err
 		}

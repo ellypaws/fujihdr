@@ -2,6 +2,7 @@ package photo
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 )
@@ -372,7 +373,20 @@ func matchThrough(jpeg, rawLum plane, radius int, g lattice, half, search int, g
 
 // register finds the warp from the JPEG block grid to the RAW block grid from their luminance.
 func register(jpegLum, rawLum plane) (warp, error) {
+	w, err := registerGrid(jpegLum, rawLum, false)
+	if err != nil && w.Patches < 24 {
+		// Small in-focus subjects can fall between the regular sample points.
+		return registerGrid(jpegLum, rawLum, true)
+	}
+	return w, err
+}
+
+func registerGrid(jpegLum, rawLum plane, dense bool) (warp, error) {
 	const coarse = 4
+	cols, lines, fineCols, fineRows := 10, 7, 24, 16
+	if dense {
+		cols, lines, fineCols, fineRows = 18, 12, 40, 26
+	}
 	js, jw, jh := shrink(jpegLum.pix, jpegLum.w, jpegLum.h, coarse)
 	rs, rw, rh := shrink(rawLum.pix, rawLum.w, rawLum.h, coarse)
 	ja := plane{structure(js, jw, jh, 6), jw, jh}
@@ -380,7 +394,7 @@ func register(jpegLum, rawLum plane) (warp, error) {
 	shiftX, shiftY := float64(rw-jw)/2, float64(rh-jh)/2
 	var ms []match
 	for _, k := range crops {
-		found := matchThrough(ja, plane{rs, rw, rh}, 6, patchGrid(jw, jh, 10, 7, 20), 20, 10, func(x, y float64) (float64, float64) {
+		found := matchThrough(ja, plane{rs, rw, rh}, 6, patchGrid(jw, jh, cols, lines, 20), 20, 10, func(x, y float64) (float64, float64) {
 			return x + shiftX + k*(x-cx), y + shiftY + k*(y-cy)
 		})
 		if len(found) > len(ms) {
@@ -388,25 +402,29 @@ func register(jpegLum, rawLum plane) (warp, error) {
 		}
 	}
 	if len(ms) < 8 {
-		return warp{}, errAlignment
+		return warp{}, fmt.Errorf("%w: %d coarse matches", errAlignment, len(ms))
 	}
 	first := fitWarp(ms, cx, cy, math.Hypot(float64(jw), float64(jh))/2, 2)
 
 	const half = 24
 	ja = plane{structure(jpegLum.pix, jpegLum.w, jpegLum.h, 10), jpegLum.w, jpegLum.h}
-	fine := patchGrid(jpegLum.w, jpegLum.h, 24, 16, half)
+	fine := patchGrid(jpegLum.w, jpegLum.h, fineCols, fineRows, half)
 	ms = matchThrough(ja, rawLum, 10, fine, half, 6, func(x, y float64) (float64, float64) {
 		qx, qy := first.at(x/coarse, y/coarse)
 		return qx * coarse, qy * coarse
 	})
 	if len(ms) < 24 {
-		return warp{}, errAlignment
+		return warp{}, fmt.Errorf("%w: %d fine matches", errAlignment, len(ms))
 	}
 	w := fitWarp(ms, float64(jpegLum.w)/2, float64(jpegLum.h)/2, math.Hypot(float64(jpegLum.w), float64(jpegLum.h))/2, 3)
 	w.field = leftover(w, ms, fine)
 
 	// Patches between the lattice nodes had no part in the fit, so they measure it honestly.
-	check := matchThrough(ja, rawLum, 10, patchGrid(jpegLum.w, jpegLum.h, 23, 15, half+20), half, 3, w.at)
+	validation := patchGrid(jpegLum.w, jpegLum.h, fineCols-1, fineRows-1, half+20)
+	if dense {
+		validation = lattice{cols: fine.cols - 1, rows: fine.rows - 1, x0: fine.x0 + fine.dx/2, y0: fine.y0 + fine.dy/2, dx: fine.dx, dy: fine.dy}
+	}
+	check := matchThrough(ja, rawLum, 10, validation, half, 3, w.at)
 	errs := make([]float64, 0, len(check))
 	for _, m := range check {
 		qx, qy := w.at(m.x, m.y)
@@ -421,7 +439,7 @@ func register(jpegLum, rawLum plane) (warp, error) {
 	w.Patches = len(errs)
 	w.RMS = math.Sqrt(sum / float64(max(len(errs), 1)))
 	if w.Patches < 24 || w.RMS > 0.8 {
-		return w, errAlignment
+		return w, fmt.Errorf("%w: %d check patches, %.2f px residual", errAlignment, w.Patches, w.RMS*blockSize)
 	}
 	return w, nil
 }

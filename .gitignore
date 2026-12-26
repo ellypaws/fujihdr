@@ -5,6 +5,11 @@ bin/
 .toolchain/
 *.exe
 *.tsbuildinfo
+*.zip
+*.onnx
+__pycache__/
+.venv/
+subjects.json
 
 # Local data
 data/
@@ -28,11 +33,20 @@ cache/
 *.MOV
 *.mov
 *.mp4
+*.heif
+*.hif
+*.m4v
+*.webm
+*.dng
+*.tiff
+*.JPEG
+*.HEIC
 
 # Secrets and machine-local config
 .env
 .env.*
 *.pem
+*.crt
 *.key
 .claude/settings.local.json
 

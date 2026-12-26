@@ -16,15 +16,15 @@ const recoveryKnee = 0.35
 
 // recovered returns the tone curve with its shoulder stretched over more of the scene. The
 // camera's curve reaches white headroom stops below sensor saturation. The recovered curve
-// follows it up to the knee, then eases into white amount of the way further up, so at an
-// amount of 1 only what saturated the sensor is white.
+// follows it up to the knee and blends toward a longer shoulder that reaches white at
+// sensor saturation. Recovery only lowers the original curve.
 func (r *response) recovered(amount, headroom float64) *response {
 	out := *r
 	kneeY := math.Log2(recoveryKnee)
 	kneeX := r.inverse(kneeY)
-	whiteX := rawSaturation - (1-amount)*max(headroom, 0)
+	whiteX := rawSaturation
 	span := whiteX - kneeX
-	if amount <= 0 || span <= 0 {
+	if amount <= 0 || headroom <= 0 || span <= 0 {
 		return &out
 	}
 	rise := -kneeY
@@ -34,15 +34,13 @@ func (r *response) recovered(amount, headroom float64) *response {
 	arrive := 0.35 * rise
 	for i := range out.y {
 		x := toneMin + float64(i)*toneStep
-		switch {
-		case x <= kneeX:
-		case x >= whiteX:
-			out.y[i] = 0
-		default:
-			t := (x - kneeX) / span
-			t2, t3 := t*t, t*t*t
-			out.y[i] = (2*t3-3*t2+1)*kneeY + (t3-2*t2+t)*enter + (t3-t2)*arrive
+		if x <= kneeX || x >= whiteX {
+			continue
 		}
+		t := (x - kneeX) / span
+		t2, t3 := t*t, t*t*t
+		shoulder := (2*t3-3*t2+1)*kneeY + (t3-2*t2+t)*enter + (t3-t2)*arrive
+		out.y[i] += amount * min(shoulder-r.y[i], 0)
 	}
 	return &out
 }
@@ -55,11 +53,36 @@ func (a *Analysis) response(recipe Recipe) *response {
 	return a.resp.recovered(recipe.Recover, a.SceneHeadroom)
 }
 
-// writeRecovered writes the SDR rendition that follows curve as a JPEG. Where the camera JPEG
-// still holds detail it is darkened to the level curve gives, which keeps its color. Where the
-// camera JPEG clipped, the picture comes from the RAW through curve and the film simulation's
-// look: from fine when it is given, and from the analysis blocks otherwise.
-func (a *Analysis) writeRecovered(curve *response, fine *detail, out string) error {
+// recoveryColor places a color at the recovered luminance, reducing chroma toward neutral
+// only as far as needed to fit linear sRGB. Clipping channels independently can flatten texture.
+func recoveryColor(c [3]float32, target float32) [3]float32 {
+	y := luma(c[0], c[1], c[2])
+	if y <= 1e-6 {
+		return [3]float32{target, target, target}
+	}
+	lo, hi := min(c[0], c[1], c[2]), max(c[0], c[1], c[2])
+	scale := target / y
+	if lo < 0 {
+		scale = min(scale, target/(y-lo))
+	}
+	if hi > y {
+		scale = min(scale, (1-target)/(hi-y))
+	}
+	return [3]float32{
+		target + (c[0]-y)*scale,
+		target + (c[1]-y)*scale,
+		target + (c[2]-y)*scale,
+	}
+}
+
+func recoveryWeight(top float32) float32 {
+	t := min(max((top-0.80)/(0.96-0.80), 0), 1)
+	return t * t * (3 - 2*t)
+}
+
+// writeRecovered uses RAW detail to restore clipped JPEG highlights. A fitted film look
+// can supply RAW color where the sensor held it. Elsewhere the JPEG supplies the chroma.
+func (a *Analysis) writeRecovered(curve *response, amount float32, fine *detail, out string) error {
 	ycc, err := decodeJPEG(a.JPEG)
 	if err != nil {
 		return err
@@ -72,8 +95,7 @@ func (a *Analysis) writeRecovered(curve *response, fine *detail, out string) err
 	fill := make([]float32, w*h)
 	for i := range fill {
 		top := max(s.RGB.Pix[i*3], s.RGB.Pix[i*3+1], s.RGB.Pix[i*3+2])
-		t := min(max((top-0.80)/(0.96-0.80), 0), 1)
-		fill[i] = max(t*t*(3-2*t), min(s.Clip[i]*4, 1))
+		fill[i] = max(recoveryWeight(top), min(s.Clip[i]*4, 1))
 	}
 	// Widening the weight keeps the camera JPEG's clipped edge out of the transition.
 	for i, v := range boxBlur(fill, w, h, 2) {
@@ -87,16 +109,25 @@ func (a *Analysis) writeRecovered(curve *response, fine *detail, out string) err
 		r2 := (dx*dx + dy*dy) / norm2
 		return a.resp.vignette[0]*r2 + a.resp.vignette[1]*r2*r2
 	}
-	// render puts a linear RAW color through curve and the look. Where the sensor clipped the
-	// RAW color is wrong, so clipped parts go neutral.
-	render := func(c [3]float32, clipped float32, stops float64) [3]float32 {
+	lookCeiling := a.resp.inverse(math.Log2(0.80))
+	render := func(c, jpegColor [3]float32, clipped float32, stops float64) [3]float32 {
 		lum := min(math.Log2(float64(max(luma(c[0], c[1], c[2]), 1e-6))), rawSaturation) + stops
-		neutral := float32(math.Exp2(curve.at(lum)))
-		t := film.apply(curve.toned(c, stops))
-		for k := range t {
-			t[k] = decodeSRGB(t[k])*(1-clipped) + neutral*clipped
+		target := min(float32(math.Exp2(curve.at(lum))), 1)
+		if film == nil || clipped == 1 {
+			return recoveryColor(jpegColor, target)
 		}
-		return t
+		// The look was fitted only on unclipped samples. Keep the RAW channel ratios when
+		// moving into that range, then restore luminance after applying the look.
+		brightest := math.Log2(float64(max(c[0], c[1], c[2], 1e-6)))
+		t := film.apply(a.resp.toned(c, min(stops, lookCeiling-brightest)))
+		rawColor := recoveryColor([3]float32{decodeSRGB(t[0]), decodeSRGB(t[1]), decodeSRGB(t[2])}, target)
+		if clipped > 0 {
+			fallback := recoveryColor(jpegColor, target)
+			for k := range rawColor {
+				rawColor[k] += clipped * (fallback[k] - rawColor[k])
+			}
+		}
+		return rawColor
 	}
 
 	// plan holds, per block, the gain for the camera JPEG and the RAW rendering's weight. With
@@ -120,7 +151,7 @@ func (a *Analysis) writeRecovered(curve *response, fine *detail, out string) err
 					p[4] = clipped
 					continue
 				}
-				c := render([3]float32(a.raw.Pix[i*4:i*4+3]), clipped, stops)
+				c := render([3]float32(a.raw.Pix[i*4:i*4+3]), [3]float32(s.RGB.Pix[i*3:i*3+3]), clipped, stops)
 				copy(p[2:5], c[:])
 			}
 		}
@@ -158,30 +189,32 @@ func (a *Analysis) writeRecovered(curve *response, fine *detail, out string) err
 					bottom := p1[k]*(1-tx.f) + p1[5+k]*tx.f
 					v[k] = top*(1-ty.f) + bottom*ty.f
 				}
-				weight := min(max(v[1], 0), 1)
+				px, py := b.Min.X+x, b.Min.Y+y
+				yi, ci := ycc.YOffset(px, py), ycc.COffset(px, py)
+				r8, g8, b8 := color.YCbCrToRGB(ycc.Y[yi], ycc.Cb[ci], ycc.Cr[ci])
+				jpegColor := [3]float32{srgbToLinear[r8], srgbToLinear[g8], srgbToLinear[b8]}
+				top := max(jpegColor[0], jpegColor[1], jpegColor[2])
+				weight := amount * min(max(v[1], 0), recoveryWeight(top))
 				keep := (1 - weight) * max(v[0], 0)
 				var c [3]float32
 				switch {
 				case weight == 0:
 				case fine != nil:
-					c = render(fine.at(v[2], v[3]), min(max(v[4], 0), 1), vignette(tx.at, ty.at))
+					c = render(fine.at(v[2], v[3]), jpegColor, min(max(v[4], 0), 1), vignette(tx.at, ty.at))
 				default:
 					c = [3]float32(v[2:5])
 				}
-				px, py := b.Min.X+x, b.Min.Y+y
-				yi, ci := ycc.YOffset(px, py), ycc.COffset(px, py)
-				r8, g8, b8 := color.YCbCrToRGB(ycc.Y[yi], ycc.Cb[ci], ycc.Cr[ci])
 				o := img.Pix[img.PixOffset(x, y):]
-				o[0] = uint8(encodeSRGB(srgbToLinear[r8]*keep+c[0]*weight)*255 + 0.5)
-				o[1] = uint8(encodeSRGB(srgbToLinear[g8]*keep+c[1]*weight)*255 + 0.5)
-				o[2] = uint8(encodeSRGB(srgbToLinear[b8]*keep+c[2]*weight)*255 + 0.5)
+				for k := range c {
+					o[k] = uint8(encodeSRGB(jpegColor[k]*keep+c[k]*weight)*255 + 0.5)
+				}
 				o[3] = 255
 			}
 		}
 	})
 
 	var encoded bytes.Buffer
-	if err := jpeg.Encode(&encoded, img, &jpeg.Options{Quality: 95}); err != nil {
+	if err := jpeg.Encode(&encoded, img, new(jpeg.Options{Quality: 95})); err != nil {
 		return err
 	}
 	original, err := os.ReadFile(a.JPEG)

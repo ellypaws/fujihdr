@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ArrowLeft, Download, EyeOff, Focus, LoaderCircle, TriangleAlert } from "lucide-preact";
+import { ArrowLeft, ChevronLeft, ChevronRight, Download, EyeOff, Focus, LoaderCircle, TriangleAlert } from "lucide-preact";
 import { ShotBadges, ShotReadout } from "./Badges.tsx";
 import { LinkButton } from "./Controls.tsx";
+import { DownloadLink } from "./DownloadLink.tsx";
 import { PhoneButton } from "./PhoneDialog.tsx";
 import { PlaceButton } from "./Places.tsx";
 import GradualBlur from "./components/GradualBlur/GradualBlur.tsx";
@@ -20,7 +21,7 @@ import {
   setSkip,
   settings,
 } from "./state.ts";
-import { hdrUrl, originalUrl, thumbUrl, type Asset, type Recipe } from "./types.ts";
+import { exportUrl, hdrUrl, originalUrl, thumbUrl, videoUrl, type Asset, type Recipe } from "./types.ts";
 import { morph, tile } from "./transition.ts";
 import { imageRect, type Zoom } from "./zoom.ts";
 
@@ -36,6 +37,101 @@ const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFrac
 type Props = { asset: Asset; list: Asset[] };
 
 export function Viewer({ asset, list }: Props) {
+  return asset.video ? <Movie asset={asset} list={list} /> : <Photo asset={asset} list={list} />;
+}
+
+function Movie({ asset, list }: Props) {
+  const at = list.indexOf(asset);
+  const previous = list[at - 1];
+  const next = list[at + 1];
+  const [webm, setWebm] = useState(false);
+  const [waiting, setWaiting] = useState(true);
+  const [failed, setFailed] = useState(false);
+  /** True while the camera's original plays in place of the export. */
+  const [original, setOriginal] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const exported = asset.export && !original ? asset.export : null;
+  const src = exported ? exportUrl(asset, exported) : videoUrl(asset);
+  const choose = (wantOriginal: boolean): void => {
+    if (wantOriginal === original) return;
+    setOriginal(wantOriginal);
+    setWebm(false);
+    setWaiting(true);
+    setFailed(false);
+  };
+  const close = (): void => morph(document.querySelector(".movie .frame"), "shrink", () => open(""), () => tile(asset.id));
+  useEffect(() => {
+    document.title = asset.name;
+    const onKey = (e: KeyboardEvent): void => {
+      if (modalOpen() || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "Escape" && !document.fullscreenElement) close();
+      if (e.target instanceof HTMLVideoElement) return;
+      if (e.key === "ArrowLeft" && previous) open(previous.id, true);
+      if (e.key === "ArrowRight" && next) open(next.id, true);
+    };
+    addEventListener("keydown", onKey);
+    return () => {
+      removeEventListener("keydown", onKey);
+      document.title = "FujiHDR";
+    };
+  }, [asset.name, previous, next]);
+
+  return (
+    <div class="viewer movie">
+      <header class="movie-bar">
+        <button type="button" class="icon" aria-label="Back to the day" onClick={close}><ArrowLeft /></button>
+        <span class="name">{asset.name}</span>
+        {asset.transfer === "arib-std-b67" && <span>HLG</span>}
+        <span class="spacer" />
+        <button type="button" class="icon" aria-label="Previous item" disabled={!previous} onClick={() => previous && open(previous.id, true)}>
+          <ChevronLeft />
+        </button>
+        <button type="button" class="icon" aria-label="Next item" disabled={!next} onClick={() => next && open(next.id, true)}>
+          <ChevronRight />
+        </button>
+        {asset.export && (
+          <div class="seg" role="group" aria-label="Version">
+            <button type="button" aria-pressed={!original} onClick={() => choose(false)}>
+              Export
+            </button>
+            <button type="button" aria-pressed={original} onClick={() => choose(true)}>
+              Original
+            </button>
+          </div>
+        )}
+        {exported ? (
+          <DownloadLink href={`${src}?download`} label="Download export" onError={setProblem} />
+        ) : (
+          <a class="icon" href={originalUrl(asset)} download aria-label="Download original video"><Download /></a>
+        )}
+        <LinkButton />
+      </header>
+      {problem && <p class="reason" role="alert">{problem}</p>}
+      <main class="frame">
+        {failed ? (
+          <p role="alert">This video could not play. <a href={originalUrl(asset)} download>Download original</a></p>
+        ) : (
+          <video
+            key={`${src}-${webm}`}
+            controls
+            playsInline
+            preload="auto"
+            poster={thumbUrl(asset)}
+            src={webm ? `${src}${exported ? "?" : "&"}webm` : src}
+            onLoadedData={() => setWaiting(false)}
+            onError={() => {
+              if (webm) setFailed(true);
+              else setWebm(true);
+            }}
+          />
+        )}
+        {waiting && !failed && <LoaderCircle class="spin" role="status" aria-label="Preparing video" />}
+      </main>
+    </div>
+  );
+}
+
+function Photo({ asset, list }: Props) {
   const stageRef = useRef<HTMLElement>(null);
   const controls = controlsShown.value;
   /** The recipe under the user's hand, until the server has rendered it. */
@@ -125,6 +221,7 @@ export function Viewer({ asset, list }: Props) {
     const onKey = (e: KeyboardEvent): void => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target instanceof HTMLInputElement || modalOpen()) return;
+      if (e.key === " " && e.target instanceof HTMLButtonElement) return;
       const actions: Record<string, () => void> = {
         ArrowRight: () => turn(1),
         ArrowLeft: () => turn(-1),
@@ -150,7 +247,8 @@ export function Viewer({ asset, list }: Props) {
   const shownHdr = latest && (front ?? null);
   const sdr = mode.value === "sdr";
   // Kept once loaded, so switching back and forth does not decode it again.
-  if (!latest || (sdr && !CAN_LIMIT_RANGE)) originalWanted.current = true;
+  const showCamera = sdr && (!CAN_LIMIT_RANGE || hdr?.recipe.recover !== 0);
+  if (!latest || showCamera) originalWanted.current = true;
   const hdrFiles = [...new Set([shownHdr, latest])].filter((url) => url !== null);
 
   const change = (next: Recipe): void => {
@@ -192,7 +290,7 @@ export function Viewer({ asset, list }: Props) {
               decoding="async"
               alt=""
               draggable={false}
-              data-hidden={url !== shownHdr || (sdr && !CAN_LIMIT_RANGE) || undefined}
+              data-hidden={url !== shownHdr || showCamera || undefined}
               data-limit={sdr || undefined}
               onLoad={() => url === latest && setFront(url)}
             />
@@ -288,6 +386,7 @@ export function Viewer({ asset, list }: Props) {
                 type="button"
                 class="icon latch"
                 aria-label="Recover at full resolution"
+                title="Recover at full resolution"
                 aria-pressed={recipe.detail}
                 disabled={recipe.recover === 0}
                 onClick={() => change({ ...recipe, detail: !recipe.detail })}
@@ -299,6 +398,7 @@ export function Viewer({ asset, list }: Props) {
               type="button"
               class="icon latch"
               aria-label="Skip in batches"
+              title="Skip in batches"
               aria-pressed={asset.skip}
               onClick={() => {
                 setSkip(asset.id, !asset.skip).catch((err: unknown) =>
@@ -314,26 +414,23 @@ export function Viewer({ asset, list }: Props) {
                 <button type="button" aria-pressed={!sdr} onClick={() => (mode.value = "hdr")}>
                   HDR
                 </button>
-                <button type="button" aria-pressed={sdr} onClick={() => (mode.value = "sdr")}>
-                  SDR
+                <button type="button" title="Original camera JPEG" aria-pressed={sdr} onClick={() => (mode.value = "sdr")}>
+                  {hdr.recipe.recover > 0 ? "Original" : "SDR"}
                 </button>
               </div>
             )}
             {(sdr || latest) && (
-              <a
-                class="icon"
-                href={sdr ? `${originalUrl(asset)}?download` : `${latest}?download`}
-                download
-                aria-label={
+              <DownloadLink
+                href={sdr ? `${originalUrl(asset)}&download` : `${latest}?download`}
+                label={
                   sdr
                     ? "Download camera JPEG"
                     : settings.value?.format === "jpeg"
                       ? "Download as JPEG"
                       : "Download as HEIF"
                 }
-              >
-                <Download />
-              </a>
+                onError={setFailure}
+              />
             )}
             {desktop.value && <PhoneButton />}
             <LinkButton />

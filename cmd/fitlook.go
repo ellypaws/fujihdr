@@ -58,7 +58,7 @@ func fitLook(ctx context.Context, args []string) error {
 				return
 			}
 			defer os.RemoveAll(dir)
-			an, err := photo.Analyze(ctx, w, a.RAF, a.JPEG, dir)
+			an, err := photo.Analyze(ctx, w, a.RAF, a.Source, dir)
 			if err != nil {
 				slog.Warn("skipped", "photo", a.Name, "err", err)
 				return

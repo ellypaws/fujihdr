@@ -102,6 +102,7 @@ export function QueueButton() {
       class="queue-button latch"
       aria-label={left > 0 ? `Queue: ${finished} of ${total}` : "Queue"}
       aria-pressed={queueOpen.value}
+      title="Queue and export settings"
       onClick={() => (queueOpen.value = !queueOpen.value)}
     >
       <ListChecks />
@@ -118,20 +119,21 @@ export function QueueButton() {
 }
 
 /** covered is true while a photograph is open over the panel. */
-export function QueuePanel({ covered }: { covered: boolean }) {
+export function QueuePanel({ covered, visible }: { covered: boolean; visible: Asset[] }) {
   const q = queue.value;
   const chosen = settings.value;
   const list = assets.value ?? [];
   const byId = new Map(list.map((a) => [a.id, a]));
   const { finished, failures, total, left, each } = tally(q.jobs);
-  const renderable = list.filter(wanted);
+  const renderable = visible.filter(wanted);
+  const targets = renderable.map((a) => a.id);
   const unrendered = renderable.filter((a) => !a.hdr).length;
   const [browsing, setBrowsing] = useState(false);
   /** The file name as typed, until the server has taken it. */
   const [draft, setDraft] = useState<string | null>(null);
   const pattern = draft ?? chosen?.pattern ?? "";
   // The preview names a real photograph: the next one in the queue, or the library's first.
-  const sample = byId.get(q.jobs.find((j) => j.state === "waiting" || j.state === "running")?.id ?? "") ?? list[0];
+  const sample = byId.get(q.jobs.find((j) => j.state === "waiting" || j.state === "running")?.id ?? "") ?? renderable[0];
   const pace =
     chosen && each > 0 && left > 0 && !q.paused
       ? { rate: (chosen.concurrency * 60) / each, left: (left * each) / chosen.concurrency }
@@ -219,12 +221,12 @@ export function QueuePanel({ covered }: { covered: boolean }) {
         {renderable.length > 0 && (
           <section class="row">
             {unrendered > 0 && (
-              <button type="button" class="text" onClick={() => act(enqueue(null, false))}>
-                Render all
+              <button type="button" class="text" onClick={() => act(enqueue(targets, false))}>
+                Render {unrendered}
               </button>
             )}
-            <button type="button" class="text" onClick={() => act(enqueue(null, true))}>
-              Export all
+            <button type="button" class="text" onClick={() => act(enqueue(targets, true))}>
+              Export {targets.length}
             </button>
           </section>
         )}
@@ -247,7 +249,7 @@ export function QueuePanel({ covered }: { covered: boolean }) {
               </div>
             </div>
             <label class="slide">
-              <span>At once</span>
+              <span>Jobs</span>
               <input
                 type="range"
                 min={1}
@@ -306,14 +308,14 @@ export function QueuePanel({ covered }: { covered: boolean }) {
             )}
             {sample && (
               <div class="option">
-                <span>Saved as</span>
+                <span>Example</span>
                 <output class="saved">{savedAs(pattern, sample, chosen.format)}</output>
               </div>
             )}
             {desktop.value && (
               <p class="note" id="pattern-hint">
                 {"{name}"} is the camera's file name, {"{date}"} the capture date and {"{film}"} the film simulation. A
-                slash starts a folder.
+                slash starts a folder. Existing names get a numbered suffix.
               </p>
             )}
           </section>

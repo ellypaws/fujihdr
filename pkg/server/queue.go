@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -55,8 +56,12 @@ type settings struct {
 	// {date} and {film} stand for the photograph's file name, capture date and film
 	// simulation, and a slash starts a folder.
 	Pattern string `json:"pattern"`
-	// Library is the folder the photographs are read from, with its subfolders.
-	Library string `json:"library"`
+}
+
+type storedSettings struct {
+	settings
+	Libraries     []string `json:"libraries"`
+	LegacyLibrary string   `json:"legacyLibrary,omitempty"`
 }
 
 func (s *Server) queueFile() string {
@@ -65,6 +70,12 @@ func (s *Server) queueFile() string {
 
 func (s *Server) settingsFile() string {
 	return filepath.Join(s.cfg.Data, "settings.json")
+}
+
+func (s *Server) saveSettings(next settings, libraries []string) error {
+	return saveJSON(s.settingsFile(), storedSettings{
+		settings: next, Libraries: libraries, LegacyLibrary: s.legacyLibrary,
+	})
 }
 
 // restore loads the settings and the queue a previous run left behind. Work that was in
@@ -81,17 +92,50 @@ func (s *Server) restore() {
 		Format:      "heic",
 		Folder:      full(s.cfg.Export),
 		Pattern:     "{date}/{name}",
-		Library:     full("samples"),
 	}
+	s.libraryPaths = []string{}
+	var migrate bool
 	if data, err := os.ReadFile(s.settingsFile()); err == nil {
-		saved := s.settings
-		if json.Unmarshal(data, &saved) == nil && s.check(saved) == nil {
-			s.settings = saved
+		saved := struct {
+			storedSettings
+			Library string `json:"library"`
+		}{settings: s.settings}
+		if json.Unmarshal(data, &saved) == nil {
+			if s.check(saved.settings) == nil {
+				s.settings = saved.settings
+			}
+			for _, root := range saved.Libraries {
+				if filepath.IsAbs(root) {
+					root = filepath.Clean(root)
+					if !slices.Contains(s.libraryPaths, root) {
+						s.libraryPaths = append(s.libraryPaths, root)
+					}
+				}
+			}
+			if filepath.IsAbs(saved.LegacyLibrary) {
+				s.legacyLibrary = filepath.Clean(saved.LegacyLibrary)
+			}
+			if saved.Libraries == nil && filepath.IsAbs(saved.Library) {
+				s.legacyLibrary = filepath.Clean(saved.Library)
+				s.libraryPaths = append(s.libraryPaths, s.legacyLibrary)
+				migrate = true
+			}
 		}
 	}
-	if s.cfg.Library != "" && full(s.cfg.Library) != s.settings.Library {
-		s.settings.Library = full(s.cfg.Library)
-		saveJSON(s.settingsFile(), s.settings)
+	if len(s.cfg.Libraries) > 0 {
+		s.libraryPaths = []string{}
+		for _, root := range s.cfg.Libraries {
+			if root != "" {
+				root = full(root)
+				if !slices.Contains(s.libraryPaths, root) {
+					s.libraryPaths = append(s.libraryPaths, root)
+				}
+			}
+		}
+		migrate = true
+	}
+	if migrate {
+		s.saveSettings(s.settings, s.libraryPaths)
 	}
 	if data, err := os.ReadFile(s.queueFile()); err == nil {
 		json.Unmarshal(data, &s.queue)
@@ -118,9 +162,6 @@ func (s *Server) check(c settings) error {
 	}
 	if !filepath.IsAbs(c.Folder) {
 		return errors.New("the export folder must be a full path")
-	}
-	if !filepath.IsAbs(c.Library) {
-		return errors.New("the library folder must be a full path")
 	}
 	if !strings.Contains(c.Pattern, "{name}") {
 		return errors.New("the file name must include {name}, or photographs would overwrite each other")
@@ -231,28 +272,53 @@ func (s *Server) export(a *asset, out *rendering, chosen settings, at *place) (s
 	if chosen.Format == "heic" {
 		ext = ".HEIC"
 	}
-	name := fileName(chosen.Pattern, a) + ext
-	dst := filepath.Join(chosen.Folder, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	base := fileName(chosen.Pattern, a)
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(chosen.Folder, filepath.FromSlash(base))), 0o755); err != nil {
 		return "", err
 	}
+	// Cards reuse file numbers. Reserve the destination before another queue worker can take it.
+	var name, dst string
+	for n := 1; ; n++ {
+		name = base + ext
+		if n > 1 {
+			name = fmt.Sprintf("%s-%d%s", base, n, ext)
+		}
+		dst = filepath.Join(chosen.Folder, filepath.FromSlash(name))
+		f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		f.Close()
+		break
+	}
+	if err := s.writeExport(a, out, chosen, at, dst); err != nil {
+		os.Remove(dst)
+		return "", err
+	}
+	return name, nil
+}
+
+func (s *Server) writeExport(a *asset, out *rendering, chosen settings, at *place, dst string) error {
 	if chosen.Format != "heic" {
-		return name, copyFile(s.renderer.file(a.ID, out.Hash), dst, at)
+		return copyFile(s.renderer.file(a.ID, out.Hash), dst, at)
 	}
 	// The HEIC is made with the place in it, and moved so that the export is its only copy.
 	src, err := s.renderer.heic(s.ctx, a.ID, out.Hash, at)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if os.Rename(src, dst) == nil {
-		return name, nil
+		return nil
 	}
 	// A rename cannot cross drives, or move a file a device is downloading.
 	if err := copyFile(src, dst, nil); err != nil {
-		return "", err
+		return err
 	}
 	os.Remove(src)
-	return name, nil
+	return nil
 }
 
 // changed saves the queue and sends all of it. The caller holds s.mu, as for every queue
@@ -269,9 +335,13 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		IDs    []string `json:"ids"`
 		Export bool     `json:"export"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "malformed request")
 		return
+	}
+	selected := make(map[string]bool, len(req.IDs))
+	for _, id := range req.IDs {
+		selected[id] = true
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -285,7 +355,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request) {
 		if !a.HasRAW || a.Problem != "" || (!req.Export && a.HDR != nil) {
 			continue
 		}
-		if req.IDs == nil && a.Skip || req.IDs != nil && !slices.Contains(req.IDs, a.ID) {
+		if req.IDs == nil && a.Skip || req.IDs != nil && !selected[a.ID] {
 			continue
 		}
 		if j := queued[a.ID]; j != nil {
@@ -341,8 +411,7 @@ func (s *Server) move(to string, from ...string) http.HandlerFunc {
 	}
 }
 
-// configure replaces the settings. Which folders are read and written and what files are
-// called is the computer's to decide, so only its own browser may change those.
+// configure replaces the export settings. Only the desktop may change export paths.
 func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	var next settings
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&next); err != nil {
@@ -350,17 +419,20 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next.Folder = filepath.Clean(strings.TrimSpace(next.Folder))
-	next.Library = filepath.Clean(strings.TrimSpace(next.Library))
 	next.Pattern = strings.ReplaceAll(strings.TrimSpace(next.Pattern), `\`, "/")
-	if err := s.check(next); err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	s.mu.Lock()
 	was := s.settings
-	if (next.Folder != was.Folder || next.Pattern != was.Pattern || next.Library != was.Library) && !isDesktop(r) {
+	if !s.isDesktop(r) && next.Folder == "." {
+		next.Folder = was.Folder
+	}
+	if (next.Folder != was.Folder || next.Pattern != was.Pattern) && !s.isDesktop(r) {
 		s.mu.Unlock()
 		fail(w, http.StatusForbidden, "folders and the file name are set on the computer")
+		return
+	}
+	if err := s.check(next); err != nil {
+		s.mu.Unlock()
+		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if next.Folder != was.Folder {
@@ -370,20 +442,21 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := s.saveSettings(next, s.libraryPaths); err != nil {
+		s.mu.Unlock()
+		fail(w, http.StatusInternalServerError, "could not save settings")
+		return
+	}
 	s.settings = next
-	saveJSON(s.settingsFile(), next)
 	s.hub.broadcast(message{Type: "settings", Settings: &next})
 	s.pump()
 	s.mu.Unlock()
-	if next.Library != was.Library {
-		s.sync()
-	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // reveal opens the export folder in Explorer on the computer.
 func (s *Server) reveal(w http.ResponseWriter, r *http.Request) {
-	if !isDesktop(r) {
+	if !s.isDesktop(r) {
 		fail(w, http.StatusForbidden, "the export folder is on the computer")
 		return
 	}

@@ -9,7 +9,7 @@ const isDrivePath = (value: string): boolean => /^[a-zA-Z]:([/\\]|$)/.test(value
 const isUncPath = (value: string): boolean => value.startsWith("\\\\");
 const isWindowsPath = (value: string): boolean => isDrivePath(value) || isUncPath(value);
 
-const separatorOf = (value: string): Separator => (isWindowsPath(value) || !value.startsWith("/") ? "\\" : "/");
+const separatorOf = (value: string): Separator => (isWindowsPath(value) ? "\\" : "/");
 
 const hasTrailingSeparator = (value: string): boolean => (value.startsWith("/") ? /\/$/ : /[\\/]$/).test(value);
 
@@ -37,15 +37,13 @@ const splitAbsolute = (value: string): { root: string; separator: Separator; seg
 const parentOf = (directory: string): string | null => {
   const split = splitAbsolute(directory);
   if (!split) return null;
-  if (split.segments.length === 0) return split.root === "/" ? null : "";
+  if (split.segments.length === 0) return "";
   return split.root + split.segments.slice(0, -1).map((segment) => segment + split.separator).join("");
 };
 
 /** A folder's path ending in a separator, which is how the folders inside it are asked for. */
-export const asDirectory = (path: string): string => {
-  const trimmed = path.trim();
-  return trimmed === "" || hasTrailingSeparator(trimmed) ? trimmed : trimmed + separatorOf(trimmed);
-};
+export const asDirectory = (path: string): string =>
+  path === "" || hasTrailingSeparator(path) ? path : path + separatorOf(path);
 
 export type Browse = {
   /** The folder to list, ending in a separator. "" lists the drives. */
@@ -127,7 +125,9 @@ export const filterEntries = (
     .filter((match): match is { entry: FolderEntry; score: number } => match.score !== null)
     .sort((a, b) => a.score - b.score)
     .map((match) => match.entry);
-  return { visible, exact: visible.find((entry) => fold(entry.name) === query) ?? null };
+  const exact = visible.find((entry) => entry.name === typed);
+  const equivalent = visible.filter((entry) => fold(entry.name) === query);
+  return { visible, exact: exact ?? (equivalent.length === 1 ? equivalent[0]! : null) };
 };
 
 /** Shell-style Tab: a single match is entered, several extend the name to what they share. */

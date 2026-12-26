@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { availableParallelism } from "node:os";
 
 const root = resolve(import.meta.dirname, "..");
 const toolchain = join(root, ".toolchain");
@@ -55,7 +56,13 @@ const SOURCES = [
 const zig = process.env.ZIG_EXE ?? which("zig");
 if (!zig) throw new Error("zig is not on PATH. Install it, or set ZIG_EXE to its path.");
 
-const env = { ...process.env, ZIG_EXE: zig, ZIG_WRAPPERS: join(toolchain, "bin") };
+const env = {
+  ...process.env,
+  ZIG_EXE: zig,
+  ZIG_WRAPPERS: join(toolchain, "bin"),
+  // Zig can start several processes per compile on Windows.
+  CMAKE_BUILD_PARALLEL_LEVEL: process.env.CMAKE_BUILD_PARALLEL_LEVEL || String(Math.min(6, availableParallelism())),
+};
 
 const run = (command: string, args: string[], cwd = root): void => {
   const result = spawnSync(command, args, { cwd, env, stdio: "inherit" });

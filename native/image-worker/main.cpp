@@ -7,6 +7,7 @@
 //   develop --raf F --out O           demosaiced, white-balanced camera RGB of the active area,
 //           [--passes N]              three little-endian uint16 per pixel
 //   mux --base J --gainmap G --out O  camera JPEG plus gain map JPEG into one gain-map JPEG
+//   preview --in J --out O            upright gain-map JPEG at gallery size
 //   heif --in J --out O [--quality Q] a gain-map JPEG made by mux, as a gain-map HEIC
 //   decode --in J --boost B --out O   independent decode at a display headroom, linear RGB,
 //          [--shrink N]               averaged over NxN pixels
@@ -16,6 +17,7 @@
 // Float images are raw little-endian float32, interleaved, with dimensions in the JSON reply.
 // Every command prints one JSON object on stdout. Diagnostics go to stderr.
 
+#include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
 
@@ -23,6 +25,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -406,6 +409,8 @@ void leadMpf(std::vector<uint8_t>& jpeg) {
   jpeg.insert(jpeg.begin() + lead, segment.begin(), segment.end());
 }
 
+int writeGainMap(const Args& a, std::vector<uint8_t>& base, std::vector<uint8_t>& gain, uhdr_gainmap_metadata_t m);
+
 int muxImage(const Args& a) {
   std::vector<uint8_t> base, gain;
   if (!readFile(need(a, "base"), base)) return fail("cannot read base jpeg");
@@ -422,7 +427,10 @@ int muxImage(const Args& a) {
   m.hdr_capacity_min = (float)number(a, "capacity-min", 1);
   m.hdr_capacity_max = (float)number(a, "capacity-max", m.max_content_boost[0]);
   m.use_base_cg = 1;
+  return writeGainMap(a, base, gain, m);
+}
 
+int writeGainMap(const Args& a, std::vector<uint8_t>& base, std::vector<uint8_t>& gain, uhdr_gainmap_metadata_t m) {
   // The camera JPEG is sRGB by EXIF tag alone. Declaring it makes the library embed an sRGB
   // ICC profile, which is what gain map readers go by.
   uhdr_compressed_image_t b{base.data(), base.size(), base.size(),
@@ -461,13 +469,15 @@ struct Plane {
 
 // decodeJpeg returns the planes of a JPEG as it stores them: luma alone, or luma and both
 // chroma at full size. libjpeg ends the process with a message when the data is bad.
-std::vector<Plane> decodeJpeg(const void* data, size_t size, bool gray) {
+std::vector<Plane> decodeJpeg(const void* data, size_t size, bool gray, int divisor = 1) {
   jpeg_decompress_struct d;
   jpeg_error_mgr err;
   d.err = jpeg_std_error(&err);
   jpeg_create_decompress(&d);
   jpeg_mem_src(&d, (const unsigned char*)data, (unsigned long)size);
   jpeg_read_header(&d, TRUE);
+  d.scale_num = 1;
+  d.scale_denom = divisor;
   d.out_color_space = gray ? JCS_GRAYSCALE : JCS_YCbCr;
   jpeg_start_decompress(&d);
   const int w = (int)d.output_width, h = (int)d.output_height, n = d.output_components;
@@ -854,7 +864,67 @@ float halfToFloat(uint16_t h) {
   return f;
 }
 
-int decodeImage(const Args& a) {
+std::vector<uint8_t> previewJpeg(const uhdr_mem_block_t& input, bool gray, int orientation, int divisor) {
+  auto planes = decodeJpeg(input.data, input.data_sz, gray, divisor);
+  if (orientation != 1) {
+    for (auto& plane : planes) plane = upright(plane, orientation);
+  }
+  jpeg_compress_struct c{};
+  jpeg_error_mgr err;
+  c.err = jpeg_std_error(&err);
+  jpeg_create_compress(&c);
+  unsigned char* data = nullptr;
+  unsigned long size = 0;
+  jpeg_mem_dest(&c, &data, &size);
+  c.image_width = planes[0].w;
+  c.image_height = planes[0].h;
+  c.input_components = gray ? 1 : 3;
+  c.in_color_space = gray ? JCS_GRAYSCALE : JCS_YCbCr;
+  jpeg_set_defaults(&c);
+  jpeg_set_quality(&c, gray ? 95 : 88, TRUE);
+  jpeg_start_compress(&c, TRUE);
+  std::vector<uint8_t> row(c.image_width * c.input_components);
+  while (c.next_scanline < c.image_height) {
+    for (unsigned x = 0; x < c.image_width; x++) {
+      for (int k = 0; k < c.input_components; k++) {
+        row[x*c.input_components+k] = planes[k].px[c.next_scanline*c.image_width+x];
+      }
+    }
+    JSAMPROW line = row.data();
+    jpeg_write_scanlines(&c, &line, 1);
+  }
+  jpeg_finish_compress(&c);
+  jpeg_destroy_compress(&c);
+  std::vector<uint8_t> result(data, data + size);
+  std::free(data);
+  return result;
+}
+
+int preview(const Args& a, uhdr_codec_private_t* dec) {
+  auto* base = uhdr_dec_get_base_image(dec);
+  auto* gain = uhdr_dec_get_gainmap_image(dec);
+  auto* meta = uhdr_dec_get_gainmap_metadata(dec);
+  if (!base || !gain || !meta) return fail("missing gain map");
+  int orientation = 1;
+  if (auto* exif = uhdr_dec_get_exif(dec)) {
+    auto* p = (uint8_t*)exif->data;
+    size_t n = exif->data_sz;
+    if (n >= 6 && !memcmp(p, "Exif\0\0", 6)) {
+      p += 6;
+      n -= 6;
+    }
+    std::vector<uint8_t> tiff(p, p+n);
+    orientation = takeOrientation(tiff.data(), tiff.size());
+  }
+  const int side = std::max(uhdr_dec_get_image_width(dec), uhdr_dec_get_image_height(dec));
+  int divisor = 1;
+  while (divisor < 8 && side > 1024 * divisor) divisor *= 2;
+  auto small = previewJpeg(*base, false, orientation, divisor);
+  auto map = previewJpeg(*gain, true, orientation, std::max(1, divisor/2));
+  return writeGainMap(a, small, map, *meta);
+}
+
+int decodeImage(const Args& a, bool gallery = false) {
   std::vector<uint8_t> file;
   if (!readFile(need(a, "in"), file)) return fail("cannot read input");
   if (!is_uhdr_image(file.data(), (int)file.size())) return fail("not a gain-map image");
@@ -869,6 +939,11 @@ int decodeImage(const Args& a) {
     rc = check(uhdr_dec_set_out_max_display_boost(dec, (float)number(a, "boost", 4)), "boost");
   }
   if (!rc) rc = check(uhdr_dec_probe(dec), "probe");
+  if (!rc && gallery) {
+    rc = preview(a, dec);
+    uhdr_release_decoder(dec);
+    return rc;
+  }
   if (!rc && a.count("base-out")) {
     uhdr_mem_block_t* base = uhdr_dec_get_base_image(dec);
     if (!base || !writeFile(a.at("base-out"), base->data, base->data_sz)) {
@@ -924,7 +999,7 @@ int decodeImage(const Args& a) {
 int main() {
   int argc = 0;
   wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  if (!wargv || argc < 2) return fail("usage: image-worker <capabilities|bin|develop|mux|heif|decode> [--key value]...");
+  if (!wargv || argc < 2) return fail("usage: image-worker <capabilities|bin|develop|mux|heif|decode|preview> [--key value]...");
   const std::string command = narrow(wargv[1]);
   Args args;
   for (int i = 2; i + 1 < argc; i += 2) {
@@ -939,5 +1014,6 @@ int main() {
   if (command == "mux") return muxImage(args);
   if (command == "heif") return heifFromJpeg(args);
   if (command == "decode") return decodeImage(args);
+  if (command == "preview") return decodeImage(args, true);
   return fail("unknown command " + command);
 }

@@ -13,6 +13,7 @@ import (
 
 // jpegTags are the EXIF fields of a camera JPEG the pipeline acts on.
 type jpegTags struct {
+	Width, Height int
 	// Orientation is the EXIF orientation, 1 when absent.
 	Orientation int
 	// SRGB is false when the camera tagged the file as anything other than sRGB.
@@ -73,7 +74,8 @@ const pictureModeHDR = 0x30
 
 // Facts are what the head of a camera JPEG tells about a photograph without decoding it.
 type Facts struct {
-	Shot Shot
+	Width, Height int
+	Shot          Shot
 	// Taken is when the shutter fired on the camera's clock, zero when the file does not say.
 	Taken time.Time
 	// Black is true when the photograph is black all over, as one taken with the lens cap on.
@@ -83,7 +85,7 @@ type Facts struct {
 // ReadFacts reads the head of a camera JPEG file.
 func ReadFacts(path string) (Facts, error) {
 	tags, err := readJPEGTags(path)
-	return Facts{Shot: tags.Shot, Taken: tags.Taken, Black: isBlack(tags.thumb)}, err
+	return Facts{Width: tags.Width, Height: tags.Height, Shot: tags.Shot, Taken: tags.Taken, Black: isBlack(tags.thumb)}, err
 }
 
 // blackLevel is the brightness, of 255, that all but the brightest hundredth of a black
@@ -129,6 +131,9 @@ func readJPEGTags(path string) (jpegTags, error) {
 	head := make([]byte, 1<<17)
 	n, _ := f.Read(head)
 	head = head[:n]
+	if config, err := jpeg.DecodeConfig(bytes.NewReader(head)); err == nil {
+		tags.Width, tags.Height = config.Width, config.Height
+	}
 	if len(head) < 4 || head[0] != 0xff || head[1] != 0xd8 {
 		return tags, errors.New("not a JPEG file")
 	}
@@ -140,6 +145,9 @@ func readJPEGTags(path string) (jpegTags, error) {
 		end := min(i+2+size, len(head))
 		if marker == 0xe1 && end-i > 10 && string(head[i+4:i+10]) == "Exif\x00\x00" {
 			parseTIFF(head[i+10:end], &tags)
+			if tags.Orientation >= 5 && tags.Orientation <= 8 {
+				tags.Width, tags.Height = tags.Height, tags.Width
+			}
 			break
 		}
 		i += 2 + size

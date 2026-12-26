@@ -3,6 +3,7 @@ package photo
 import (
 	"errors"
 	"math"
+	"slices"
 )
 
 // The tone fit works on a grid over log2 RAW luminance, where 0 is sensor saturation.
@@ -41,17 +42,13 @@ func (r *response) inverse(y float64) float64 {
 	if y <= r.y[r.lo] {
 		return toneMin + float64(r.lo)*toneStep
 	}
-	for i := r.lo; i < r.hi; i++ {
-		if y <= r.y[i+1] {
-			span := r.y[i+1] - r.y[i]
-			f := 0.0
-			if span > 0 {
-				f = (y - r.y[i]) / span
-			}
-			return toneMin + (float64(i)+f)*toneStep
-		}
+	if y > r.y[r.hi] {
+		return toneMin + float64(r.hi)*toneStep
 	}
-	return toneMin + float64(r.hi)*toneStep
+	offset, _ := slices.BinarySearch(r.y[r.lo+1:r.hi+1], y)
+	i := r.lo + offset
+	f := (y - r.y[i]) / (r.y[i+1] - r.y[i])
+	return toneMin + (float64(i)+f)*toneStep
 }
 
 var errToneFit = errors.New("the RAW and camera JPEG do not follow a consistent tone curve")
@@ -72,6 +69,15 @@ func fitResponse(jpegLum, rawLum, rawClip []float32, w, h int) (*response, error
 		return rawClip[i] == 0 && jpegLum[i] > 0 && rawLum[i] > 0
 	}
 
+	// The same exposures feed three curve fits and two vignette fits.
+	logJPEG, logRAW := make([]float64, len(jpegLum)), make([]float64, len(rawLum))
+	rows(h, func(y0, y1 int) {
+		for i := y0 * w; i < y1*w; i++ {
+			if usable(i) {
+				logJPEG[i], logRAW[i] = math.Log2(float64(jpegLum[i])), math.Log2(float64(rawLum[i]))
+			}
+		}
+	})
 	for pass := range 3 {
 		hist := make([]uint32, toneBins*yBins)
 		for i := range jpegLum {
@@ -79,9 +85,9 @@ func fitResponse(jpegLum, rawLum, rawClip []float32, w, h int) (*response, error
 				continue
 			}
 			r2 := radius2(i)
-			x := math.Log2(float64(rawLum[i])) + r.vignette[0]*r2 + r.vignette[1]*r2*r2
+			x := logRAW[i] + r.vignette[0]*r2 + r.vignette[1]*r2*r2
 			xi := int(math.Round((x - toneMin) / toneStep))
-			yi := int((math.Log2(float64(jpegLum[i])) - yMin) / yStep)
+			yi := int((logJPEG[i] - yMin) / yStep)
 			if xi < 0 || xi >= toneBins || yi < 0 || yi >= yBins {
 				continue
 			}
@@ -134,7 +140,7 @@ func fitResponse(jpegLum, rawLum, rawClip []float32, w, h int) (*response, error
 		if pass == 2 {
 			break
 		}
-		r.vignette = fitVignette(r, jpegLum, rawLum, usable, radius2)
+		r.vignette = fitVignette(r, logJPEG, logRAW, usable, radius2)
 	}
 
 	r.extend()
@@ -147,8 +153,8 @@ func fitResponse(jpegLum, rawLum, rawClip []float32, w, h int) (*response, error
 			continue
 		}
 		r2 := radius2(i)
-		x := math.Log2(float64(rawLum[i])) + r.vignette[0]*r2 + r.vignette[1]*r2*r2
-		d := math.Abs(math.Log2(float64(jpegLum[i])) - r.at(x))
+		x := logRAW[i] + r.vignette[0]*r2 + r.vignette[1]*r2*r2
+		d := math.Abs(logJPEG[i] - r.at(x))
 		dev[min(int(d*100), len(dev)-1)]++
 		n++
 	}
@@ -165,20 +171,19 @@ func fitResponse(jpegLum, rawLum, rawClip []float32, w, h int) (*response, error
 
 // fitVignette estimates how much brighter the JPEG gets toward the corners than the tone
 // curve predicts, in stops of RAW exposure, from midtone blocks.
-func fitVignette(r *response, jpegLum, rawLum []float32, usable func(int) bool, radius2 func(int) float64) [2]float64 {
+func fitVignette(r *response, logJPEG, logRAW []float64, usable func(int) bool, radius2 func(int) float64) [2]float64 {
 	const rings = 20
 	var sum, count [rings]float64
 	lo, hi := math.Log2(0.04), math.Log2(0.45)
-	for i := range jpegLum {
+	for i, y := range logJPEG {
 		if !usable(i) {
 			continue
 		}
-		y := math.Log2(float64(jpegLum[i]))
 		if y < lo || y > hi {
 			continue
 		}
 		r2 := radius2(i)
-		x := math.Log2(float64(rawLum[i])) + r.vignette[0]*r2 + r.vignette[1]*r2*r2
+		x := logRAW[i] + r.vignette[0]*r2 + r.vignette[1]*r2*r2
 		ring := min(int(r2*rings), rings-1)
 		sum[ring] += r.inverse(y) - x
 		count[ring]++
